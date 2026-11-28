@@ -73,6 +73,8 @@ class AgentService : Service() {
             if (!AgentWanted.validConfig(config) ||
                 ((intent == null || intent.action == "RESUME") && !wanted.wanted(config))) {
                 wanted.set(false)
+                // A refused unconfigured start must stay visible in the app, as before 0.9.16.
+                if (!AgentWanted.validConfig(config)) status("error", "Агент не настроен. Сохрани токен и положительный ID в разделе Telegram.")
                 Telemetry.log("service_start_refused", ok = false)
                 stopSelf()
                 return START_NOT_STICKY
