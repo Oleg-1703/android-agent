@@ -834,8 +834,14 @@ class Handler(BaseHTTPRequestHandler):
         pass  # Never persist meal requests, authorization or response bodies.
 
     def authorized(self):
-        return hmac.compare_digest(self.headers.get("Authorization", "").encode("utf-8"),
-                                   ("Bearer " + self.server.config["pairing_token"]).encode("ascii"))
+        allowed = hmac.compare_digest(self.headers.get("Authorization", "").encode("utf-8"),
+                                      ("Bearer " + self.server.config["pairing_token"]).encode("ascii"))
+        if allowed:
+            try:
+                (self.server.cwd.parent / "phone-contact").touch()
+            except OSError as error:
+                telemetry.emit("phone_contact", ok=False, err_class=type(error).__name__)
+        return allowed
 
     def respond(self, status: int, value: dict):
         body = json.dumps(value, ensure_ascii=False).encode()

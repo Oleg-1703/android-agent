@@ -726,6 +726,7 @@ class FatUi(private val context: Context, private val beforeCustomCommit: () -> 
     override fun createCustom(meal: String, item: org.json.JSONObject, onContext: (String) -> Unit): String = navigating { createCustomOnce(meal, item, onContext) }
     private fun createCustomOnce(meal: String, item: org.json.JSONObject, onContext: (String) -> Unit): String {
         customCommitStarted = false
+        existingIdentity = null // A catalog item earlier in the same meal must not constrain this card's name.
         MealNutrition.validate(item)
         val n = item.getJSONObject("nutrition")
         val basis = n.getString("basis_grams").toBigDecimal()
@@ -836,7 +837,14 @@ class FatUi(private val context: Context, private val beforeCustomCommit: () -> 
         searchState = "custom_portion"
         return finishCustomPortion(item)
     }
-    override fun finishCustomPortion(item: org.json.JSONObject) = setPortion(item.getString("grams"), item.getString("query"))
+    override fun finishCustomPortion(item: org.json.JSONObject): String {
+        var preview = setPortion(item.getString("grams"), item.getString("query"))
+        // FatSecret may recalculate later than the grams are typed; re-read before the caller judges the numbers.
+        try {
+            waitFor(3_000, 3_000) { preview = previewOnMain(); MealNutrition.mismatch(item, preview) == null }
+        } catch (_: ScreenTimeout) { /* The caller reports the mismatch and does not save. */ }
+        return preview
+    }
     override fun cancelCustomDraft() {
         require(!customCommitStarted) { "Создание продукта уже начиналось. Автоматическая отмена запрещена." }
         repeat(6) {

@@ -20,6 +20,14 @@ class AgentCommands(
     private val client: OkHttpClient,
     private val ui: FatUi? = null
 ) {
+    companion object {
+        private val STOP_WORDS = setOf("стоп", "останови агента", "остановить агента")
+        /** The whole message is /stop or one of its Russian words; such a message is never a part of a meal. */
+        fun isStop(text: String): Boolean {
+            val clean = text.trim().lowercase(Locale.ROOT)
+            return clean.takeWhile { !it.isWhitespace() }.substringBefore('@') == "/stop" || clean.trimEnd('?', '.', '!') in STOP_WORDS
+        }
+    }
     init {
         if (config.optBoolean("pc_consent")) ui?.candidateResolver = { item, rows, saved ->
             PcBrain(config, client, store).resolveFood(item, rows, saved)
@@ -49,6 +57,9 @@ class AgentCommands(
         val text = message.optString("text", message.optString("caption")).trim()
         val command = text.takeWhile { !it.isWhitespace() }.substringBefore('@').lowercase(Locale.ROOT)
         val natural = text.lowercase(Locale.ROOT).trimEnd('?', '.', '!')
+        if (isStop(text)) {
+            return CommandReply("Агент остановлен. Запуск - в приложении.", stop = true)
+        }
         AgentLook.task(text)?.let { task ->
             if (task.isBlank()) return CommandReply(AgentLook.USAGE)
             if (task.length > 2000) return CommandReply("Задача /look - до 2000 символов.")
@@ -85,7 +96,6 @@ class AgentCommands(
                     "Последняя запись не сверена: проверь дневник. Новые запросы это не блокирует. " else "Непроверенных записей нет. ") +
                     (if (!apiConnected) "Управление экраном FatSecret ещё в разработке. " else "Экспериментальный API FatSecret настроен. ") + store.get("last_result")
             )
-            command == "/stop" -> return CommandReply("Агент остановлен. Запустить снова можно в приложении на телефоне.", stop = true)
             command == "/cancel" || natural == "отмена" -> return CommandReply(engine.cancel())
             command == "/today" || natural in setOf("сегодня", "дневник", "что я сегодня ел", "что я ел сегодня") -> {
                 requireDiary()
@@ -167,7 +177,6 @@ class AgentCommands(
                     (if (FatAccessibilityService.instance != null) "Специальные возможности включены. " else "Включи специальные возможности Android Agent. ") +
                     (if (store.get("write_intent").isNotBlank()) "Последняя запись не сверена: проверь дневник. Новые запросы это не блокирует." else "Непроверенных записей нет.")
             )
-            command == "/stop" || natural == "останови агента" -> CommandReply("Агент остановлен. Запуск - в приложении.", stop = true)
             command == "/cancel" || natural in setOf("отмена", "отмени", "отмени черновик") -> {
                 store.put("pc_dialogue", "")
                 store.put("confirm_msg", "")

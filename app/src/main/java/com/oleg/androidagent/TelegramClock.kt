@@ -40,7 +40,7 @@ object TelegramFreshness {
         val command = text.substringBefore(' ').substringBefore('@').lowercase(Locale.ROOT)
         val natural = text.lowercase(Locale.ROOT).trimEnd('?', '.', '!')
         // Recovery commands cannot create diary entries or drive Android actions.
-        if (command in setOf("/help", "/start", "/status", "/stop", "/cancel") ||
+        if (AgentCommands.isStop(text) || command in setOf("/help", "/start", "/status", "/cancel") ||
             natural in setOf("помощь", "привет", "статус", "отмена")) return null
         if (serverNow == null) return Rejection.UNKNOWN_TIME
         val sent = message.optLong("date")

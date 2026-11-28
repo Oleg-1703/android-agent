@@ -13,8 +13,9 @@ class MealBatchTest {
         assertEquals(8000L, MealBatch.graceMillis(listOf(photo, voice)))
     }
     @Test fun commandsCannotAccidentallyBecomeMeals() {
-        for (text in listOf("/stop", "/status", "Отмени черновик", "Помощь", "/meal"))
+        for (text in listOf("/stop", "/stop@fixture", "стоп", "Стоп!", "Останови агента.", "остановить агента", "/status", "Отмени черновик", "Помощь", "/meal"))
             assertFalse(text, MealBatch.eligible(JSONObject().put("text", text)))
+        assertTrue(MealBatch.eligible(JSONObject().put("text", "стоп-завтрак 200 г")))
         assertTrue(MealBatch.eligible(JSONObject().put("text", "/meal@fixture\tзавтрак панини 200 г")))
     }
     @Test fun captionedPhotoDoesNotWaitForTheLongVoiceWindow() {

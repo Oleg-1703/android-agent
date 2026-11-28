@@ -85,20 +85,22 @@ def main(argv=None) -> int:
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
     state = Path(args.state_dir)
+    tele = telemetry.Telemetry(telemetry.events_path(state / "empty-workspace"))
+    if not args.dry_run:
+        from phone_watchdog import tick
+        tele.emit("watchdog_tick", ok=True)
+        tick(state, tele)
     log = state / "tunnel.stderr.log"
     url = latest_url(log.read_text(encoding="utf-8", errors="replace")) if log.exists() else None
     if not url:
         print("no tunnel URL yet")
         return 2
-    tele = telemetry.Telemetry(telemetry.events_path(state / "empty-workspace"))
     try:
         outcome = publish(url, state / "published-url.txt", dry_run=args.dry_run)
         print(outcome)
         if outcome == "published":
             tele.emit("tunnel_url_change", ok=True)
             tele.emit("publish", ok=True)
-        elif outcome == "unchanged":
-            tele.emit("watchdog_tick", ok=True)  # every 5 minutes: its gaps show when the PC was off
     except Exception as error:  # Never echo request objects: they carry the token in their URL.
         print("publish failed:", str(error) if isinstance(error, TelegramSettingsMissing) else type(error).__name__, getattr(error, "code", ""))
         tele.emit("publish", ok=False, err_class=type(error).__name__, flags={"http": getattr(error, "code", 0) or 0})

@@ -50,7 +50,7 @@ class TelegramClockTest {
         assertNull(clock.nowSeconds())
     }
     @Test fun recoveryCommandsNeverDependOnDatesOrDeviceClock() {
-        for (text in listOf("Помощь", "Статус", "Отмена", "Привет!", "/help", "/status@owner_bot", "/start payload", "/cancel", "/stop")) {
+        for (text in listOf("Помощь", "Статус", "Отмена", "Привет!", "/help", "/status@owner_bot", "/start payload", "/cancel", "/stop", "стоп", "Останови агента!", "остановить агента")) {
             for (timestamp in listOf(0L, epoch - 86_400, epoch + 86_400)) {
                 assertNull(text, TelegramFreshness.rejection(message(text, timestamp), null))
                 assertNull(text, TelegramFreshness.rejection(message(text, timestamp), epoch))

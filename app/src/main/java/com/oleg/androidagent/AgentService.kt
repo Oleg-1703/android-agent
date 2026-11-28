@@ -58,23 +58,49 @@ class AgentService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == "STOP") { stopSelf(); return START_NOT_STICKY }
-        startForeground(1, notification("Подключение к Telegram…"))
-        if (!running && workerActive) {
-            status("stopped", "Предыдущий запуск ещё завершается. Подожди несколько секунд и запусти снова.")
+        var claimedWorker = false
+        try {
+            val wanted = AgentWanted(store)
+            if (intent?.action == "STOP") {
+                wanted.set(false)
+                running = false
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            // Comes before every refusal: Android crashes an app whose startForegroundService() service stops without this call.
+            startForeground(1, notification("Подключение к Telegram…"))
+            val config = store.config()
+            if (!AgentWanted.validConfig(config) ||
+                ((intent == null || intent.action == "RESUME") && !wanted.wanted(config))) {
+                wanted.set(false)
+                Telemetry.log("service_start_refused", ok = false)
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            if (!running && workerActive) {
+                status("stopped", "Предыдущий запуск ещё завершается. Подожди несколько секунд и запусти снова.")
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            if (!running) {
+                running = true
+                workerActive = true
+                claimedWorker = true
+                status("starting", "Проверяем токен и подключение…")
+                wanted.set(true)
+                worker.submit {
+                    workerThread = Thread.currentThread()
+                    try { poll() } finally { workerThread = null }
+                }
+            }
+            return START_STICKY
+        } catch (_: Exception) {
+            running = false
+            if (claimedWorker) workerActive = false
+            Telemetry.log("service_start_refused", ok = false)
             stopSelf()
             return START_NOT_STICKY
         }
-        if (!running) {
-            running = true
-            workerActive = true
-            status("starting", "Проверяем токен и подключение…")
-            worker.submit {
-                workerThread = Thread.currentThread()
-                try { poll() } finally { workerThread = null }
-            }
-        }
-        return START_NOT_STICKY
     }
 
     private fun poll() {
@@ -120,12 +146,22 @@ class AgentService : Service() {
                 catch (e: IllegalArgumentException) { CommandReply(e.message?.take(700) ?: "Проверь формат сообщения. Помощь: /help.") }
                 catch (_: Exception) { CommandReply("Запрос не выполнен. Проверь подключение и настройки на телефоне. Запись в дневник автоматически не повторялась. Состояние: /status.") }
                 val control = message.optString("text", message.optString("caption")).trim().lowercase()
-                if (reply.stop || control.substringBefore(' ').substringBefore('@') == "/cancel" || control in setOf("отмена", "отмени", "отмени черновик")) accepted.clear()
+                if (reply.stop) {
+                    try {
+                        AgentWanted(store).set(false)
+                        accepted.clear()
+                        // Nothing polls after a stop: confirm it now, or it stays pending and the PC reports a silent phone.
+                        quiet { telegram.updates(offset, 0) }
+                        deliver(reply)
+                    } finally { running = false }
+                    return true
+                }
+                if (control.substringBefore(' ').substringBefore('@') == "/cancel" || control in setOf("отмена", "отмени", "отмени черновик")) accepted.clear()
                 if (running) {
                     deliver(reply)
                     accepted.remove(message.getLong("message_id"))
                 }
-                return reply.stop
+                return false
             }
             while (running && !Thread.currentThread().isInterrupted) {
                 try {
@@ -247,8 +283,9 @@ class AgentService : Service() {
                                 val extra = next.optJSONObject("message")
                                 if (extra != null && TelegramAccess.allowed(extra, owner) && !MealBatch.eligible(extra)) {
                                     val control = extra.optString("text", extra.optString("caption")).trim().lowercase()
-                                    cancelled = control.takeWhile { !it.isWhitespace() }.substringBefore('@') in setOf("/cancel", "/stop") ||
-                                        control in setOf("отмена", "отмени", "отмени черновик", "останови агента")
+                                    cancelled = AgentCommands.isStop(control) ||
+                                        control.takeWhile { !it.isWhitespace() }.substringBefore('@') == "/cancel" ||
+                                        control.trimEnd('?', '.', '!') in setOf("отмена", "отмени", "отмени черновик")
                                     break
                                 }
                                 queue.removeFirst()
@@ -317,10 +354,12 @@ class AgentService : Service() {
                 } catch (_: Exception) { /* Storage may be unavailable; the worker must still stop. */ }
             }
         } finally {
-            running = false
+            // Fatal exits disable automatic restart; system destruction keeps the owner's preference.
             try {
+                if (running) AgentWanted(store).set(false)
                 if (store.get("service_state") != "error") status("stopped", "Агент остановлен. Запуск - кнопкой в приложении.")
             } finally {
+                running = false
                 workerActive = false
                 stopSelf()
             }

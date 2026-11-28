@@ -807,6 +807,15 @@ class DeviceSmoke : Instrumentation() {
                     targetContext.getSharedPreferences("agent_private", 0).edit().remove("device_smoke").commit()
                     result.putString("stream", "PASS: encrypted state survives force-stop/process restart\n")
                 }
+                // Android-only engine behaviour plus a saved config, so a package update or reboot must restart the agent.
+                "restart-prepare" -> {
+                    check(FoodNameCheck.reason("Сырники сладкие 3 шт со сметаной",
+                        listOf("Сырники Сладкие 3 шт.со Сметаной")) == null)
+                    check(FoodNameCheck.reason("Сырники", listOf("Омлет")) == "mismatch")
+                    val config = JSONObject().put("chat_id", "1").put("bot_token", "1:" + "x".repeat(24))
+                    SecretStore(targetContext).put("config", config.toString())
+                    result.putString("stream", "PASS: name check on Android; restart fixture saved\n")
+                }
                 "phone-mode-settings" -> {
                     check(!AgentService.workerActive && store.config().length() == 0)
                     var activity = launch()

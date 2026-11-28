@@ -24,7 +24,7 @@ try {
     robocopy $repo $copy /E /XD .git .gradle build .claude /XF *.log /NFL /NDL /NJH /NJS /NP | Out-Null
     if ($LASTEXITCODE -ge 8) { throw 'Copy failed.' }
     $arguments = @('-Dfile.encoding=UTF-8', '-classpath', 'gradle/wrapper/gradle-wrapper.jar', 'org.gradle.wrapper.GradleWrapperMain', '--offline', '--no-daemon', '--max-workers=1',
-        '-Dorg.gradle.jvmargs=-Xmx1024m -Dfile.encoding=UTF-8', '-Pkotlin.compiler.execution.strategy=in-process', $Task)
+        '-Dorg.gradle.jvmargs=-Xmx1024m -Dfile.encoding=UTF-8', '-Pkotlin.compiler.execution.strategy=in-process') + ($Task -split ' ')
     if ($Tests) { $arguments += @('--tests', $Tests) }
     Push-Location $copy
     try {

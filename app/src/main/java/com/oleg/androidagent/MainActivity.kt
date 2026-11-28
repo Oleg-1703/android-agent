@@ -335,15 +335,20 @@ class MainActivity : Activity() {
             startForegroundService(Intent(this, AgentService::class.java))
             show(feedback, Ui.Tone.IDLE, getString(R.string.start_requested))
         } catch (_: Exception) {
+            Telemetry.log("service_start_refused", ok = false)
             startedAt = 0
             show(feedback, Ui.Tone.ERR, getString(R.string.start_refused))
         }
         refresh()
     }
 
+    /** For stops outside a try block: a storage failure must not crash the app or keep the service running. */
+    private fun forgetWanted() { try { AgentWanted(store).set(false) } catch (_: Exception) { } }
+
     private fun stopAgent() {
         stopping = true
         startedAt = 0
+        forgetWanted()
         stopService(Intent(this, AgentService::class.java))
         show(feedback, Ui.Tone.IDLE, getString(R.string.stop_requested))
         refresh()
@@ -352,6 +357,7 @@ class MainActivity : Activity() {
     /** Clears the uncertain-write block only after two explicit confirmations and only while the service is inactive. */
     private fun acknowledge() {
         if (AgentService.workerActive) {
+            forgetWanted()
             stopService(Intent(this, AgentService::class.java))
             show(writeNote, Ui.Tone.WARN, getString(R.string.write_stopping)); return
         }
@@ -367,6 +373,7 @@ class MainActivity : Activity() {
 
     private fun finishAcknowledge() {
         if (AgentService.workerActive) {
+            forgetWanted()
             stopService(Intent(this, AgentService::class.java))
             show(writeNote, Ui.Tone.WARN, getString(R.string.write_stopping)); return
         }
@@ -437,6 +444,7 @@ class MainActivity : Activity() {
         if (!validToken(token)) { updateTokenNote(); show(tgResult, Ui.Tone.ERR, getString(R.string.tg_save_need_token)); tgToken.edit.requestFocus(); return }
         if (id == null || id <= 0) { updateChatNote(); show(tgResult, Ui.Tone.ERR, getString(R.string.tg_save_need_chat)); tgChat.edit.requestFocus(); return }
         try {
+            AgentWanted(store).set(false)
             stopService(Intent(this, AgentService::class.java)); startedAt = 0
             if (token != c.optString("bot_token")) store.put("telegram_username", "")
             c.put("bot_token", token).put("chat_id", id.toString())
@@ -543,6 +551,7 @@ class MainActivity : Activity() {
         val secret = fsSecret.edit.text.toString().trim().ifEmpty { oldSecret }
         if (key.isEmpty() || secret.isEmpty()) { show(fsResult, Ui.Tone.ERR, getString(R.string.fs_need_both)); return false }
         try {
+            AgentWanted(store).set(false)
             stopService(Intent(this, AgentService::class.java)); startedAt = 0
             c.put("fs_key", key).put("fs_secret", secret)
             if (oldKey != key || oldSecret != secret) { c.remove("fs_token"); c.remove("fs_token_secret"); store.put("oauth_pending", "") }
@@ -561,6 +570,7 @@ class MainActivity : Activity() {
         if (config.optString("fs_key").isBlank() || config.optString("fs_secret").isBlank()) {
             show(fsResult, Ui.Tone.WARN, getString(R.string.fs_need_keys)); return
         }
+        forgetWanted()
         stopService(Intent(this, AgentService::class.java)); startedAt = 0
         background(fsResult, R.string.fs_failed) {
             val token = try { FatSecretApi(config, client).requestToken() }
@@ -609,6 +619,7 @@ class MainActivity : Activity() {
     private fun disconnect() {
         if (busy) { show(fsResult, Ui.Tone.WARN, getString(R.string.wait_busy)); return }
         try {
+            AgentWanted(store).set(false)
             stopService(Intent(this, AgentService::class.java)); startedAt = 0
             val c = store.config(); c.remove("fs_token"); c.remove("fs_token_secret")
             store.put("config", c.toString()); store.put("pending", ""); store.put("oauth_pending", "")
@@ -726,6 +737,7 @@ class MainActivity : Activity() {
             if (key.isBlank()) { show(aiResult, Ui.Tone.ERR, getString(R.string.ai_need_key)); aiKey.edit.requestFocus(); return }
         }
         try {
+            AgentWanted(store).set(false)
             stopService(Intent(this, AgentService::class.java)); startedAt = 0
             c.put("llm_url", url).put("llm_model", aiModel.edit.text.toString().trim()).put("speech_model", aiSpeech.edit.text.toString().trim())
             if (typedKey.isNotEmpty()) c.put("llm_key", typedKey)
