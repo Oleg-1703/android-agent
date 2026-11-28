@@ -32,6 +32,9 @@ class FatUi(private val context: Context, private val beforeCustomCommit: () -> 
             closeScreenLease(lease) { screenLease = null }
         }
     }
+    override fun renewExecutionScreen() {
+        main { screenLease?.renew() }
+    }
     /** Resume the owner's task and observe only; no diary recipe or model execution. */
     internal fun lookScreen(): org.json.JSONObject {
         requireReadyOnMain()
@@ -172,9 +175,9 @@ class FatUi(private val context: Context, private val beforeCustomCommit: () -> 
         })) { "FatSecret не принял текст." }
     }
     /** Loading indicator or a changed screen keeps waiting (up to ~30 s); an idle wrong screen stops at [timeoutMillis]. */
-    private fun waitFor(timeoutMillis: Long = 10_000, test: () -> Boolean) {
+    private fun waitFor(timeoutMillis: Long = 10_000, hardMillis: Long = 30_000, test: () -> Boolean) {
         val start = SystemClock.elapsedRealtime()
-        val patience = ScreenPatience(timeoutMillis)
+        val patience = ScreenPatience(timeoutMillis, hardMillis)
         while (true) {
             check(!Thread.currentThread().isInterrupted) { "Screen operation cancelled" }
             if (try { main(test) } catch (_: IllegalArgumentException) { false }) return
@@ -205,7 +208,7 @@ class FatUi(private val context: Context, private val beforeCustomCommit: () -> 
         customCommitStarted = false
         while (true) {
             try { return block() } catch (error: ScreenTimeout) {
-                // The whole transaction runs under one 120 s screen lease: leave time for the save and its verification.
+                // Each diary item has a fresh 120 s lease; keep its navigation retry budget at 45 s for save/readback.
                 if (customCommitStarted || ++tries >= attempts || SystemClock.elapsedRealtime() - started > 45_000) throw error
                 searchProgress?.invoke("FatSecret открывается медленно, пробую ещё раз ($tries из ${attempts - 1}).")
                 try { cancelCustomDraft() } catch (_: IllegalArgumentException) { /* already on a plain screen */ }
@@ -1102,7 +1105,19 @@ class FatUi(private val context: Context, private val beforeCustomCommit: () -> 
             click(gramsOption.single())
         }
         waitFor { nodes("fem_save_btn").size == 1 && nodes("portions_count_et").singleOrNull()?.isEditable == true }
-        if (expectedName != null) require(main { text("food_name_tv").singleOrNull()?.equals(expectedName, ignoreCase = true) == true }) { "Открыт другой продукт. Сохранение остановлено." }
+        if (expectedName != null) {
+            var seen = emptyList<String>()
+            try {
+                waitFor(8_000, 8_000) {
+                    seen = visibleNodes("food_name_tv").map { it.text?.toString().orEmpty() }
+                    FoodNameCheck.reason(expectedName, seen) == null
+                }
+            } catch (error: ScreenTimeout) {
+                val reason = FoodNameCheck.reason(expectedName, seen) ?: "absent"
+                Telemetry.log("food_name_check", ok = false, flags = mapOf("reason" to reason))
+                throw IllegalArgumentException(FoodNameCheck.failure(expectedName, seen), error)
+            }
+        }
         setText("portions_count_et", grams)
         SystemClock.sleep(350)
         return preview()

@@ -117,7 +117,7 @@ class MealThreads:
             db.execute("UPDATE threads SET draft=? WHERE id=?", (json.dumps(plan, ensure_ascii=False), thread))
 
     # closed meals
-    def closed_meals(self, now=None, hours=6, job_state=None):
+    def closed_meals(self, now=None, hours=6, job_state=None, job_result=None):
         """Meals handed to the executor in the last `hours`, newest first, with their state.
 
         job_state(job_key) -> 'complete'|'uncertain'|'failed'|other: resolves a prepared meal lazily. state is
@@ -140,7 +140,12 @@ class MealThreads:
                     if state != "prepared":
                         db.execute("UPDATE threads SET state=? WHERE id=?", (state, thread))
                 data = json.loads(meal) if meal else {}
-                out.append({"closed": closed, "meal": data.get("meal", "other"), "items": data.get("items", []),
+                result = (job_result(job) or {}) if job and job_result else {}
+                # A preview starts with "<name>: <grams> g"; the name itself may contain a colon ("Обед: A + B").
+                written = [receipt.get("preview", "").split("\n", 1)[0].rsplit(":", 1)[0].strip() for receipt in result.get("receipts", [])]
+                items = data.get("plan", {}).get("items", data.get("items", []))
+                out.append({"closed": closed, "meal": data.get("meal", "other"), "items": items,
+                            "written_names": [name for name in written if name],
                             "state": {"logged": "written", "uncertain": "uncertain", "failed": "failed"}.get(state, "pending")})
         return out
 

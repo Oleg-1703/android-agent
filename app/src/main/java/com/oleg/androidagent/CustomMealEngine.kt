@@ -4,6 +4,7 @@ import org.json.JSONObject
 import java.time.LocalDate
 
 interface CustomMealScreen {
+    fun renewExecutionScreen() {}
     fun snapshot(meal: String): DiarySnapshot
     fun createCustom(meal: String, item: JSONObject, onContext: (String) -> Unit): String
     fun prepareExisting(meal: String, item: JSONObject, onContext: (String) -> Unit): String = throw IllegalArgumentException("Existing food unsupported")
@@ -97,6 +98,7 @@ class CustomMealEngine(private val store: StateStore, private val ui: CustomMeal
         store.put("custom_receipts", receipts.toString())
         store.put("custom_unverified", "")
         for (item in items) {
+            ui.renewExecutionScreen()
             progress("ИИ разобрал запрос. Открываю FatSecret и читаю дневник перед записью.")
             // An unreadable diary does not stop the write (a duplicate is cheap); it only makes verification impossible.
             val before = try { Telemetry.stage(req, "before_snapshot") { beforeSnapshot(plan.getString("meal")) }.takeIf { it.complete } } catch (error: IllegalArgumentException) { null }

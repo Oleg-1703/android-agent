@@ -175,6 +175,24 @@ class Store(unittest.TestCase):
         self.assertEqual(list((self.dir / "thread-images").iterdir()), [])
         self.assertEqual(threads.turns(thread)[0]["images"], [])
 
+    def test_closed_retry_context_keeps_full_plan_and_receipts(self):
+        threads = self.store()
+        food = {**item("Сырники", "213", "estimate", ("100", "201", "12", "9", "18")), "separate": True}
+        for state in ("failed", "uncertain"):
+            thread = threads.open_thread(1000)
+            # Old summaries lack nutrition; their full plan still has it.
+            threads.close(thread, state, now=1001, job=state,
+                          meal={"meal": "lunch", "items": [{"query": "Сырники", "grams": "213"}], "plan": plan(food)})
+        rows = threads.closed_meals(1002, job_result=lambda _: {"receipts": [{"preview": "Омлет: 100 г\n123 ккал"}]})
+        self.assertEqual([row["items"] for row in rows], [[food], [food]])
+        self.assertEqual([row["written_names"] for row in rows], [["Омлет"], ["Омлет"]])
+        prompt, _ = brain.build_prompt("2026-11-20", 1002, rows, [], None,
+                                       {"role": "user", "ts": 1002, "text": "продолжи, нет в дневнике", "voice": "", "images": []})
+        for fragment in ('"grams": "213"', '"calories": "201"', '"source": "estimate"', '"separate": true',
+                         'Подтверждены квитанциями: ["Омлет"]', "скопируй вес и КБЖУ ТОЧНО", "не оценивай заново"):
+            self.assertIn(fragment, prompt)
+        self.assertEqual(brain.meal_summary(plan(food))["items"], [food])
+
     def test_closed_meals_resolve_the_job_state_lazily(self):
         threads = self.store()
         for number, job in enumerate(("w", "u", "f", "p"), 1):
@@ -368,6 +386,29 @@ class ServerFlow(unittest.TestCase):
     def estimates(self):
         return meal_answer(grams_item("Курица", "150", "estimate", "estimate", ("100", "165", "31", "3.6", "0")),
                            grams_item("Картошка", "200", "estimate", "estimate", ("100", "80", "2", "0.1", "17")))
+
+    def test_uncertain_duplicate_requires_diary_check_and_draft(self):
+        for rich, confirmed in ((False, False), (True, False), (False, True), (True, True)):
+            with self.subTest(rich=rich, confirmed=confirmed):
+                self.server.threads.cancel()
+                food = grams_item("Сырники", "213", "user", "stated")
+                thread = self.server.threads.open_thread()
+                self.server.threads.close(thread, "uncertain", job="partial", meal=brain.meal_summary(plan(food)))
+                with self.server.jobs.connection() as db:
+                    receipt = [{"preview": "Сырники: 213 г\n426 ккал"}] if confirmed else []
+                    db.execute("INSERT OR REPLACE INTO jobs VALUES (?,?,?,?)",
+                               ("partial", "partial", "uncertain", json.dumps({"receipts": receipt})))
+                self.answers.append(meal_answer(food))
+                result = self.send("этого нет в дневнике", capabilities=["rich_table"] if rich else [])
+                self.assertTrue(result["confirm"])
+                self.assertIsNotNone(self.server.threads.draft(self.server.threads.open_thread()))
+                if confirmed:
+                    self.assertIn("Похоже на уже записанный", result["message"])
+                    self.assertIn("Записать ещё раз?", result["message"])
+                else:
+                    self.assertIn("не подтверждена", result["message"])
+                    self.assertIn("только если этих позиций там нет", result["message"])
+                    self.assertNotIn("Похоже на уже записанный", result["message"])
 
     def test_estimate_is_a_draft_with_table_and_the_thread_keeps_it(self):
         self.answers.append(self.estimates())

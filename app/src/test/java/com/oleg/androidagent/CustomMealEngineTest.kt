@@ -45,6 +45,29 @@ class CustomMealEngineTest {
     private fun plan(): JSONObject = Meals.parse("/meal ${LocalDate.now()} breakfast own food=200").also {
         it.getJSONArray("items").getJSONObject(0).put("nutrition", JSONObject("""{"basis_grams":"200","calories":"209","protein":"9.5","fat":"11","carbs":"18"}"""))
     }
+    @Test fun renewsScreenBeforeEveryDiaryItemIncludingSeparateCards() {
+        var renewals = 0
+        val events = mutableListOf<String>()
+        val renewing = object : CustomMealScreen by screen {
+            override fun renewExecutionScreen() { renewals++; events.add("renew") }
+            override fun snapshot(meal: String): DiarySnapshot {
+                events.add("snapshot")
+                assertTrue(renewals == screen.saves || renewals == screen.saves + 1)
+                return screen.snapshot(meal)
+            }
+            override fun save(expectedPreview: String, expectedStamp: String, expectedContext: String) {
+                assertEquals(screen.saves + 1, renewals)
+                screen.save(expectedPreview, expectedStamp, expectedContext)
+            }
+        }
+        val request = plan()
+        val first = request.getJSONArray("items").getJSONObject(0).put("separate", true)
+        request.getJSONArray("items").put(JSONObject(first.toString()))
+        CustomMealEngine(store, renewing, pause = {}).log(request)
+        assertEquals(2, renewals)
+        assertEquals(2, screen.saves)
+        assertEquals(listOf("renew", "snapshot", "snapshot", "renew", "snapshot", "snapshot"), events)
+    }
     @Test fun customFoodIsSavedAndVerifiedWithoutCatalogOrConfirmation() {
         assertEquals("complete", engine.log(plan()).getString("status"))
         assertEquals(1, screen.creations); assertEquals(1, screen.saves)

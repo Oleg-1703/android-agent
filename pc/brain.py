@@ -273,14 +273,22 @@ def build_prompt(date, now, closed, turns, draft, new_turn, library=()):
 
     out = [f"Сегодня {date}, сейчас {_hm(now)}."]
     if closed:
-        out.append("Приёмы пищи, закрытые за последние 6 часов (УЖЕ записаны или переданы на запись - не добавляй их снова, "
-                   "если пользователь явно не просит новую порцию):")
+        out.append("Приёмы пищи, закрытые за последние 6 часов (часть УЖЕ записаны, остальные переданы на запись "
+                   "или остановились; учитывай статус и квитанции):")
         for row in closed:
             state = {"written": "записан", "pending": "передан на запись",
-                     "uncertain": "uncertain: запись неточная, мог не записаться, проверить в дневнике",
+                     "uncertain": "uncertain: запись не подтверждена, мог записаться, проверить в дневнике",
                      "failed": "failed: НЕ записан, остановился до сохранения"}[row["state"]]
             items = "; ".join(f"{it.get('query')}{_grams(it)}" for it in row["items"])
             out.append(f"- {_hm(row['closed'])} {MEAL_NAMES.get(row['meal'], row['meal'])}, {state}: {items}")
+            if row["state"] in {"failed", "uncertain"}:
+                facts = [{**{key: it.get(key) for key in ("query", "grams", "nutrition", "source")},
+                          "separate": it.get("separate", False)} for it in row["items"]]
+                out.append("Исходные позиции (сохрани числа): " + json.dumps(facts, ensure_ascii=False))
+                out.append("Подтверждены квитанциями: " + json.dumps(row.get("written_names", []), ensure_ascii=False))
+        out.append("Если пользователь просит повторить/продолжить failed или uncertain приём или говорит, что его нет в дневнике, "
+                   "скопируй вес и КБЖУ ТОЧНО из исходных позиций, не оценивай заново. Предложи только позиции, "
+                   "не подтверждённые квитанциями как записанные, если он явно не просит иначе.")
     if library:
         out.append(f"Библиотека сохранённых повторяющихся продуктов ({len(library)}):")
         out += library_lines(library)
@@ -299,7 +307,7 @@ def build_prompt(date, now, closed, turns, draft, new_turn, library=()):
 
 def meal_summary(plan):
     """What the thread keeps of a meal handed to the executor; `plan` lets a pre-commit failure reopen it as a draft."""
-    return {"meal": plan.get("meal"), "items": [{"query": it.get("query"), "grams": it.get("grams")} for it in plan.get("items", [])],
+    return {"meal": plan.get("meal"), "items": [dict(it) for it in plan.get("items", [])],
             "plan": plan}
 
 
@@ -307,12 +315,25 @@ def duplicate_of(plan, closed, now):
     """The closed meal of the last 3 h with the same meal type and >=50% equal item queries, else None."""
     names = [normalize_reply(it.get("query", "")) for it in plan.get("items", [])]
     for row in closed:
-        if row["state"] == "failed" or now - row["closed"] > DUPLICATE_HOURS * 3600 or row["meal"] != plan.get("meal"):
+        if (row["state"] == "failed" and not row.get("written_names")) or now - row["closed"] > DUPLICATE_HOURS * 3600 or row["meal"] != plan.get("meal"):
             continue
         old = {normalize_reply(it.get("query", "")) for it in row["items"]}
+        old.update(normalize_reply(name) for name in row.get("written_names", []))
         if names and sum(1 for name in names if name in old) * 2 >= len(names):
             return row
     return None
+
+
+def duplicate_warning(plan, row):
+    if not row:
+        return ""
+    confirmed = {normalize_reply(name) for name in row.get("written_names", [])}
+    has_written = any(normalize_reply(it.get("query", "")) in confirmed for it in plan.get("items", []))
+    if row["state"] in {"uncertain", "failed"} and not has_written:
+        return (f"Предыдущая попытка в {_hm(row['closed'])} не подтверждена. Проверь дневник FatSecret "
+                "и подтверди запись, только если этих позиций там нет.\n\n")
+    return (f"Похоже на уже записанный {MEAL_NAMES.get(row['meal'], 'приём пищи')} в {_hm(row['closed'])}. "
+            "Записать ещё раз?\n\n")
 
 
 def catalog_item_without_grams(plan):
@@ -626,7 +647,7 @@ nutrition or quantities; the executor reads them from the selected card.'''
                 raise Failure("Пока поддерживается только сегодняшний дневник. Ничего не записано.", "wrong_date")
             return self.prepare(thread, key, plan, payload)
         new_turn = {"role": "user", "ts": now, "text": typed, "voice": transcript, "images": new_images}
-        closed = threads.closed_meals(now, CLOSED_HOURS, self.job_state)
+        closed = threads.closed_meals(now, CLOSED_HOURS, self.job_state, self.jobs.get)
         if draft:
             tele("correction")  # a new message while a draft waits for confirmation
         prompt, images = build_prompt(date, now, closed, threads.turns(thread), draft, new_turn, self.library.all())
@@ -748,8 +769,7 @@ nutrition or quantities; the executor reads them from the selected card.'''
             return self.prepare(thread, key, plan, payload)
         plan["_execution_id"] = key
         self.threads.set_draft(thread, plan)
-        head = (f"Похоже на уже записанный {MEAL_NAMES.get(duplicate['meal'], 'приём пищи')} в {_hm(duplicate['closed'])}. "
-                "Записать ещё раз?\n\n") if duplicate else ""
+        head = duplicate_warning(plan, duplicate)
         if rich:
             shown = head + table(plan) + ("\n\n" + plan["notes"] if plan["notes"] else "")
             self.threads.add_turn(thread, "bot", shown)

@@ -12,6 +12,10 @@ internal class ScreenLease(context: Context, timeoutMillis: Long = 120_000) : Au
             acquire(timeoutMillis)
         }
     val active: Boolean get() = lock.isHeld
+    fun renew() {
+        require(active) { "Время управления экраном истекло. Проверь результат; повторного сохранения не было." }
+        lock.acquire(120_000)
+    }
     override fun close() { if (lock.isHeld) lock.release() }
 }
 
