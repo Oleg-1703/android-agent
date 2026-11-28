@@ -522,6 +522,13 @@ class ServerFlow(unittest.TestCase):
         self.assertIn("Не сохранил", self.send("запомни")["message"])
         self.assertEqual(self.server.library.all(), [])
 
+    def test_requested_separate_positions_stay_separate_cards(self):
+        self.answers.append(meal_answer({**grams_item("Гречка", "100", "estimate", "estimate"), "separate": True},
+                                        {**grams_item("Сырники", "100", "estimate", "estimate"), "separate": False}))
+        self.send("запиши отдельными позициями")
+        draft = self.server.threads.draft(self.server.threads.open_thread())
+        self.assertEqual([item.get("separate") for item in draft["items"]], [True, None])
+
     def test_library_item_gets_exact_values_separate_flag_and_default_grams(self):
         self.server.library.save(self.ROLL)
         self.answers.append(meal_answer({"query": "цезарь ролл", "source": "library", "nutrition": {"basis_grams": "1", "calories": "999", "protein": "0", "fat": "0", "carbs": "0"}}))
