@@ -24,12 +24,12 @@ object FoodSearch {
         item.optString("grams").takeIf { it.isNotBlank() }?.let { return it }
         val mass = Regex("([0-9]+(?:[.,][0-9]+)?)[\\s\\p{Zs}]*[gг]\\b", RegexOption.IGNORE_CASE)
             .findAll(detail).toList()
-        require(mass.size == 1) { "В карточке не удалось однозначно прочитать вес порции." }
+        if (mass.size != 1) throw MealRefusal("В карточке не удалось однозначно прочитать вес порции.")
         val baseGrams = mass.single().groupValues[1].replace(',', '.').toBigDecimal()
         val amount = item.optString("count", "1").toBigDecimal()
         val units = if (item.optString("unit", "servings") == "pieces") {
             val count = Regex("^([0-9]+(?:[.,][0-9]+)?)\\s*[\\p{L}]").find(detail.trim())
-            requireNotNull(count) { "В карточке не указано количество штук в порции." }
+            if (count == null) throw MealRefusal("В карточке не указано количество штук в порции.")
             count.groupValues[1].replace(',', '.').toBigDecimal()
         } else BigDecimal.ONE
         require(units > BigDecimal.ZERO && amount > BigDecimal.ZERO)

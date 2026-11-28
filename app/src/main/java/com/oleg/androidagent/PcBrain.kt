@@ -22,7 +22,23 @@ class PcBrain(private val config: JSONObject, httpClient: OkHttpClient, private 
     private fun plans() = PhonePlanQueue(requireNotNull(store), scope())
     internal fun acceptedMessages() = AcceptedPcMessages(requireNotNull(store), scope())
     private fun pendingJobs() = PendingPcJobs(requireNotNull(store), scope())
-    fun hasPendingPhone() = store != null && (pendingJobs().rows().isNotEmpty() || (config.optBoolean("pc_execute_on_phone") && plans().pending()))
+    fun hasPendingPhone() = store != null && (phoneRunner { error("Read only") }.shouldResume() || pendingJobs().rows().isNotEmpty() || (config.optBoolean("pc_execute_on_phone") && plans().pending()))
+    fun dropUnfinished() { if (store != null) phoneRunner { error("Read only") }.abandonPending() }
+    /** A pressed button must survive a crash: a meal press is replayed as a message, «Доделать» as a request to resume the stored remainder. */
+    fun keepPress(pressed: JSONObject, nextOffset: Long) {
+        if (MealBatch.eligible(pressed)) acceptedMessages().accept(listOf(pressed), nextOffset)
+        else phoneRunner { error("Read only") }.requestResume()
+    }
+    fun finishUnfinished(ready: () -> Boolean, stage: () -> String, session: (() -> JSONObject) -> JSONObject, execute: (JSONObject) -> JSONObject): Rendered {
+        val runner = phoneRunner(stage, execute)
+        if (runner.pending() == null) return Rendered("Нет незавершённого приёма на сегодня.", false)
+        if (!ready()) {
+            runner.requestResume()
+            return Rendered("Разблокируй телефон. Доделаю сохранённый остаток автоматически, повторно нажимать не нужно.", false)
+        }
+        val result = session { requireNotNull(runner.resume(true)) }
+        return Rendered(receipt(result), false, result.optBoolean("phone_pending"))
+    }
     fun resolveFood(item: JSONObject, rows: List<FatUi.Row>, saved: Boolean): Int? {
         require(rows.size in 1..80)
         val body = JSONObject().put("intent", item).put("saved", saved).put("candidates", org.json.JSONArray(rows.map {
@@ -44,15 +60,19 @@ class PcBrain(private val config: JSONObject, httpClient: OkHttpClient, private 
         catch (_: Exception) { false }
     }
     /** A rendered receipt; [confirm] = the PC reopened the meal as a draft, so the message carries the "Записать" button. */
-    data class Rendered(val text: String, val confirm: Boolean)
+    data class Rendered(val text: String, val confirm: Boolean, val finish: Boolean = false)
     private fun drainPhoneRendered(ready: () -> Boolean, stage: () -> String, session: (() -> JSONObject) -> JSONObject = { it() }, execute: (JSONObject) -> JSONObject): List<Rendered> =
-        plans().drain(ready) { id, prepared -> if (prepared.getJSONObject("plan").getString("date") != LocalDate.now().toString()) phoneRunner(stage, execute).cancel(id, prepared) else session { phoneRunner(stage, execute).run(id, prepared) } }.map { Rendered(receipt(it), retryable(it)) }
+        plans().drain(ready) { id, prepared -> if (prepared.getJSONObject("plan").getString("date") != LocalDate.now().toString()) phoneRunner(stage, execute).cancel(id, prepared) else session { phoneRunner(stage, execute).run(id, prepared) } }.map { Rendered(receipt(it), retryable(it), it.optBoolean("phone_pending")) }
     fun resumePhoneRendered(ready: () -> Boolean, stage: () -> String, session: (() -> JSONObject) -> JSONObject = { it() }, execute: (JSONObject) -> JSONObject): List<Rendered> {
         val replies = mutableListOf<Rendered>()
+        if (pendingJobs().rows().isEmpty() && !plans().pending() && phoneRunner(stage, execute).shouldResume() && ready()) session { phoneRunner(stage, execute).resume() ?: JSONObject() }.takeIf { it.has("status") }?.let {
+            replies.add(Rendered(receipt(it), false, it.optBoolean("phone_pending")))
+        }
         for (row in pendingJobs().rows()) {
             val id = row.getString("id")
             val cancelled = row.optBoolean("cancel")
             lastConfirm = false
+            lastFinish = false
             try {
                 val text = if (row.getString("date") != LocalDate.now().toString()) "Ожидание ответа ПК истекло. Проверь дневник и пришли еду заново, если она не записана."
                 else {
@@ -74,7 +94,7 @@ class PcBrain(private val config: JSONObject, httpClient: OkHttpClient, private 
                         "Запрос отменён. Эта еда не записана."
                     } else finish(id, row.getBoolean("phone"), result, ready, stage, session, execute)
                 }
-                replies.add(Rendered(text, lastConfirm))
+                replies.add(Rendered(text, lastConfirm, lastFinish))
                 pendingJobs().remove(id)
             } catch (error: InterruptedException) {
                 throw error
@@ -100,6 +120,7 @@ class PcBrain(private val config: JSONObject, httpClient: OkHttpClient, private 
         }
     }
     fun cancelPendingPhone(): List<String> {
+        dropUnfinished()
         pendingJobs().cancelAll()
         return plans().drain({ true }) { id, prepared -> phoneRunner { error("Cancel never executes") }.cancel(id, prepared) }.map(::receipt).ifEmpty { listOf("Отмена принята. Результат уже запущенного запроса проверю отдельно.") }
     }
@@ -179,6 +200,8 @@ class PcBrain(private val config: JSONObject, httpClient: OkHttpClient, private 
             .header("Authorization", "Bearer $token")
     }
     /** True when the last PC result is an estimated meal shown for confirmation; the reply then gets the "Записать" button. */
+    @Volatile var lastFinish = false
+        private set
     @Volatile var lastConfirm = false
         private set
     /** Progress texts of the poll loop (one attempt per [POLL_MILLIS]); neutral, since the request may be a correction or a question. */
@@ -201,6 +224,17 @@ class PcBrain(private val config: JSONObject, httpClient: OkHttpClient, private 
         val request = jobRequest("v1/agent/look")
             .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType())).build()
         return JSONObject(Http.text(bounded, request, 16000))
+    }
+
+    fun evidence(job: String, stage: String, error: Exception, screen: JSONObject) {
+        val body = JSONObject().put("job", job).put("stage", stage.substringBefore(' ').take(64).ifBlank { "meal" })
+            .put("error", (error.message ?: error.javaClass.simpleName).take(700)).put("screen", screen)
+        Thread({
+            try {
+                val request = jobRequest("v1/agent/evidence").post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType())).build()
+                Http.text(client.newBuilder().callTimeout(3, java.util.concurrent.TimeUnit.SECONDS).retryOnConnectionFailure(false).build(), request, 2000)
+            } catch (_: Exception) { /* Evidence must never change a meal result. */ }
+        }, "meal-evidence").apply { isDaemon = true }.start()
     }
 
     fun submit(messages: List<JSONObject>, telegram: TelegramApi, phoneStage: () -> String = { "" }, progress: (String) -> Unit = {}, phoneReady: () -> Boolean = { true }, phoneSession: (() -> JSONObject) -> JSONObject = { it() }, executeOnPhone: ((JSONObject) -> JSONObject)? = null): String {
@@ -282,12 +316,16 @@ class PcBrain(private val config: JSONObject, httpClient: OkHttpClient, private 
     }
     private fun finish(id: String, phone: Boolean, result: JSONObject, phoneReady: () -> Boolean, phoneStage: () -> String, phoneSession: (() -> JSONObject) -> JSONObject, executeOnPhone: ((JSONObject) -> JSONObject)?): String {
         lastConfirm = result.optString("status") == "failed" && result.optBoolean("confirm")
-        if (lastConfirm) MealTable.draft(result)?.let { return it }
+        if (lastConfirm) {
+            dropUnfinished()
+            MealTable.draft(result)?.let { return it }
+        }
         if (phone && result.optString("status") in setOf("prepared", "complete", "executing")) {
             require(result.optString("target") == "phone") { "ПК вернул результат другого исполнителя. Автоматически на эмулятор не переключаюсь." }
         }
         return if (result.optString("status") == "prepared" && phone) {
             phoneRunner(phoneStage, requireNotNull(executeOnPhone)).status(id)?.let { return receipt(it) }
+            dropUnfinished()
             plans().add(id, result)
             val completed = drainPhoneRendered(phoneReady, phoneStage, phoneSession, requireNotNull(executeOnPhone)).map { it.text }
             val pending = if (plans().contains(id)) "ИИ распознал еду. План сохранён в очередь. Можно выключить экран. Запишу автоматически после разблокировки телефона; повторно отправлять еду не нужно."
@@ -313,11 +351,18 @@ class PcBrain(private val config: JSONObject, httpClient: OkHttpClient, private 
             val wire = JSONObject(result.toString()).apply { remove("table"); remove("meal") }
             return post(id, "receipt", wire).also { if (it.optString("status") != "accepted") throw java.io.IOException("ПК не подтвердил квитанцию телефона.") }
         }
-    }, stage, execute)
+    }, stage, version = store?.get("app_version_code")?.toIntOrNull() ?: 29, scope = scope(), execute = execute)
     /** Nothing was saved and the PC reopened the meal as a draft (the PC does so on the same receipt), so the owner may press ✅. */
-    private fun retryable(result: JSONObject) = result.optString("status") == "failed" &&
+    private fun retryable(result: JSONObject) = result.optString("status") == "failed" && !result.optBoolean("phone_pending") &&
         !result.optBoolean("unreported") && !result.has("not_restored") && result.optString("stage") in PRE_COMMIT_STAGES && result.optJSONArray("receipts")?.length().let { it == null || it == 0 }
     internal fun receipt(result: JSONObject, offerRetry: Boolean = true): String {
+        lastFinish = offerRetry && result.optBoolean("phone_pending")
+        if (result.optBoolean("phone_pending")) {
+            lastConfirm = false
+            val saved = result.objects("receipts").joinToString("\n") { it.optString("preview") }
+            return (if (saved.isNotBlank()) "Уже записано и проверено:\n$saved\n\n" else "") +
+                result.optString("message") + "\nОстаток сохранён на телефоне. " + if (offerRetry) "Нажми «Доделать»." else "Повторно отправлять еду не нужно."
+        }
         if (offerRetry && result.optString("status") == "failed" && result.has("not_restored") && result.optString("stage") in PRE_COMMIT_STAGES) {
             // The PC kept another open draft untouched; a ✅ would confirm that one, so no button.
             val reason = result.optString("message", "ничего не записано").trim().trimEnd('.')

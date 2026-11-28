@@ -166,24 +166,25 @@ class PhoneMealRunnerTest {
         assertEquals("failed", result.getString("status"))
         assertEquals("open_screen", result.getString("stage"))
         assertEquals("custom_open", result.getString("ui_state"))
-        assertEquals("FatSecret не открылся вовремя, ничего не записано.", result.getString("message"))
+        assertTrue(result.getString("message").startsWith("FatSecret не открылся вовремя, ничего не записано."))
         assertEquals(0, result.getJSONArray("receipts").length())
         assertEquals(1, reports)
         assertEquals("failed", runner().run(id, prepared()).getString("status"))
-        assertEquals(1, writes); assertEquals(1, claims); assertEquals(1, reports)
+        assertEquals(2, writes); assertEquals(1, claims); assertEquals(1, reports)
     }
     @Test fun plainFailureWithoutJournalIsBeforeCommit() {
         val result = PhoneMealRunner(store, remote) { throw IllegalArgumentException("Разблокируй телефон.") }.run(id, prepared())
         assertEquals("failed", result.getString("status")); assertEquals("before_commit", result.getString("stage"))
     }
-    @Test fun failureAfterAnEarlierCardWasSavedIsNotRetryable() {
+    @Test fun failureAfterAnEarlierCardKeepsOnlyTheRemainderRetryable() {
         val result = PhoneMealRunner(store, remote) {
             store.put("custom_receipts", """[{"preview":"A: 100 g"}]""")
             throw PreCommitFailure("second card failed", "open_screen", ScreenTimeout("x"))
         }.run(id, prepared())
         assertEquals("failed", result.getString("status"))
         assertEquals(1, result.getJSONArray("receipts").length())
-        assertEquals("after_commit", result.getString("stage"))
+        assertEquals("open_screen", result.getString("stage"))
+        assertTrue(result.optBoolean("phone_pending"))
     }
     @Test fun earlierUnverifiedSaveMakesALaterPreCommitFailureUncertain() {
         val result = PhoneMealRunner(store, remote) {
@@ -191,7 +192,8 @@ class PhoneMealRunnerTest {
             throw PreCommitFailure("second card failed", "open_screen", ScreenTimeout("x"))
         }.run(id, prepared())
         assertEquals("uncertain", result.getString("status"))
-        assertEquals("after_commit", result.getString("stage"))
+        assertEquals("open_screen", result.getString("stage"))
+        assertTrue(result.optBoolean("phone_pending"))
     }
     @Test fun unacknowledgedReceiptIsMarkedUnreportedOnlyInTheReturnedCopy() {
         lostReceipt = true

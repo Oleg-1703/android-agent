@@ -31,15 +31,16 @@ object TelegramCallbacks {
         if (owner <= 0 || from == null || message == null || chat == null) return Decision.Ignore
         if (from.optLong("id") != owner || from.optBoolean("is_bot", true) || chat.optLong("id") != owner || chat.optString("type") != "private") return Decision.Ignore
         val confirm = when (callback.optString("data")) {
-            TelegramApi.CALLBACK_CONFIRM -> true
+            TelegramApi.CALLBACK_CONFIRM, TelegramApi.CALLBACK_FINISH -> true
             TelegramApi.CALLBACK_CANCEL -> false
             else -> return Decision.Ignore
         }
         val sent = message.optLong("date")
         // A cancel can never create a diary entry, so only the confirm needs a provable age.
-        if (confirm && (serverNow == null || sent <= 0 || serverNow - sent > MAX_AGE_SECONDS || serverNow - sent < -30)) return Decision.Stale
+        if (confirm && (serverNow == null || sent <= 0 || serverNow - sent > (if (callback.optString("data") == TelegramApi.CALLBACK_FINISH) 26 * 60 * 60L else MAX_AGE_SECONDS) || serverNow - sent < -30)) return Decision.Stale
         return Decision.Accept(confirm)
     }
+    fun markerKey(data: String) = if (data == TelegramApi.CALLBACK_FINISH) "finish_msg" else "confirm_msg"
     /** A button acts only on the newest draft message the bot sent, and only once ([marker] is cleared on use). */
     fun isCurrentDraft(messageId: Long, marker: String) = messageId > 0 && marker.toLongOrNull() == messageId
     /** The owner text message a button press stands for. Its id is derived from the unique callback id, so the PC request identity is stable per press. */
@@ -50,7 +51,7 @@ object TelegramCallbacks {
         val chat = callback.getJSONObject("message").getJSONObject("chat")
         return JSONObject().put("message_id", (id and Long.MAX_VALUE) or (1L shl 40)).put("chat", chat)
             .put("from", callback.getJSONObject("from")).put("date", callback.getJSONObject("message").optLong("date"))
-            .put("text", if (confirm) TelegramApi.CONFIRM_BUTTON else "Отмена")
+            .put("text", if (callback.optString("data") == TelegramApi.CALLBACK_FINISH) "/finish" else if (confirm) TelegramApi.CONFIRM_BUTTON else "Отмена")
     }
 }
 class TelegramApi(private val token: String, private val client: OkHttpClient, private val clock: TelegramClock = TelegramClock()) {
@@ -94,12 +95,12 @@ class TelegramApi(private val token: String, private val client: OkHttpClient, p
     )).objects("result")
     /** [parseMode] "HTML" only for text built by [MealTable]; it is kept in one chunk so a <pre> block is never cut. */
     /** Returns the id of the last message sent. A Telegram 400 on HTML (bad markup) falls back to the plain text, so a reply is never lost. */
-    fun send(chat: Long, text: String, confirm: Boolean = false, parseMode: String? = null): Long {
+    fun send(chat: Long, text: String, confirm: Boolean = false, parseMode: String? = null, finish: Boolean = false): Long {
         val chunks = if (parseMode == null) text.chunked(3500) else listOf(text.take(4000))
         var last = 0L
         chunks.forEach { chunk ->
             fun post(body: String, mode: String?) = call("sendMessage", mutableMapOf("chat_id" to chat.toString(), "text" to body,
-                "reply_markup" to (if (confirm) confirmButtons() else keyboard()).toString()).apply { if (mode != null) put("parse_mode", mode) })
+                "reply_markup" to (if (finish) finishButtons() else if (confirm) confirmButtons() else keyboard()).toString()).apply { if (mode != null) put("parse_mode", mode) })
             val sent = try { post(chunk, parseMode) }
             catch (error: ApiFailure) { if (parseMode != null && error.status == 400) post(MealTable.plain(chunk), null) else throw error }
             last = sent.optJSONObject("result")?.optLong("message_id") ?: 0L
@@ -116,12 +117,15 @@ class TelegramApi(private val token: String, private val client: OkHttpClient, p
     }
     companion object {
         const val CONFIRM_BUTTON = "✅ Записать"
+        const val CALLBACK_FINISH = "meal:finish"
         const val CALLBACK_CONFIRM = "meal:confirm"
         const val CALLBACK_CANCEL = "meal:cancel"
         fun keyboard(): JSONObject {
             val rows = JSONArray().put(JSONArray().put("Сегодня").put("Статус")).put(JSONArray().put("Помощь").put("Отмена"))
             return JSONObject().put("keyboard", rows).put("resize_keyboard", true).put("input_field_placeholder", "Команда или описание еды")
         }
+        fun finishButtons(): JSONObject = JSONObject().put("inline_keyboard", JSONArray()
+            .put(JSONArray().put(JSONObject().put("text", "Доделать").put("callback_data", CALLBACK_FINISH))))
         fun confirmButtons(): JSONObject = JSONObject().put("inline_keyboard", JSONArray()
             .put(JSONArray().put(JSONObject().put("text", CONFIRM_BUTTON).put("callback_data", CALLBACK_CONFIRM)))
             .put(JSONArray().put(JSONObject().put("text", "❌ Отменить").put("callback_data", CALLBACK_CANCEL))))

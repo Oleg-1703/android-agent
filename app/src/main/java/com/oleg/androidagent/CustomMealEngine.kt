@@ -10,6 +10,9 @@ interface CustomMealScreen {
     fun prepareExisting(meal: String, item: JSONObject, onContext: (String) -> Unit): String = throw IllegalArgumentException("Existing food unsupported")
     fun prepareSaved(meal: String, item: JSONObject, onContext: (String) -> Unit): SavedMealDraft = throw IllegalArgumentException("Saved meal unsupported")
     fun saveSaved(draft: SavedMealDraft, meal: String, stamp: String) { throw IllegalArgumentException("Saved meal unsupported") }
+    fun saveSaved(draft: SavedMealDraft, meal: String, stamp: String, beforeDiarySave: () -> Unit) {
+        beforeDiarySave(); saveSaved(draft, meal, stamp)
+    }
     fun cancelExistingDraft() {}
     fun diaryName(): String? = null
     fun finishPreparedCustom(item: JSONObject): String = throw IllegalArgumentException("No prepared custom form")
@@ -19,6 +22,10 @@ interface CustomMealScreen {
     fun screenStamp(): String
     fun searchContext(): String
     fun save(expectedPreview: String, expectedStamp: String, expectedContext: String)
+    fun save(preview: String, stamp: String, context: String, beforeDiarySave: () -> Unit) {
+        beforeDiarySave(); save(preview, stamp, context)
+    }
+    fun failureEvidence(): JSONObject? = null
     /** Up to 60 visible view resource ids of the current screen (ids only, no text), for diagnosing a failed scan or verification. */
     fun fingerprint(): List<String> = emptyList()
 }
@@ -27,6 +34,7 @@ interface CustomMealScreen {
 class CustomMealEngine(private val store: StateStore, private val ui: CustomMealScreen,
     private val cleanupPrewrite: Boolean = true,
     private val progress: (String) -> Unit = {},
+    private val evidence: (JSONObject, Exception) -> Unit = { _, _ -> },
     private val pause: () -> Unit = { Thread.sleep(700) }) {
     private fun beforeSnapshot(meal: String): DiarySnapshot {
         var failure: Exception? = null
@@ -34,6 +42,7 @@ class CustomMealEngine(private val store: StateStore, private val ui: CustomMeal
             if (attempt > 0) pause()
             try { return ui.snapshot(meal) } catch (error: Exception) {
                 if (error is InterruptedException) throw error
+                capture(error)
                 failure = error
                 if (error is DiaryReadFailure) break
             }
@@ -67,9 +76,9 @@ class CustomMealEngine(private val store: StateStore, private val ui: CustomMeal
         require(before.complete && before.date == LocalDate.now().toString())
         val item = journal.getJSONObject("item")
         val preview = if (portionOnly) ui.finishCustomPortion(item) else ui.finishPreparedCustom(item)
-        MealNutrition.mismatch(item, preview)?.let { throw IllegalArgumentException(it) }
+        MealNutrition.mismatch(item, preview)?.let { throw NutritionMismatch(it) }
         store.put("write_intent", journal.put("preview", preview).toString())
-        ui.save(preview, ui.screenStamp(), journal.getString("context"))
+        ui.save(preview, ui.screenStamp(), journal.getString("context"), ::markDiarySave)
         var verified = false
         for (attempt in 0 until 3) {
             if (attempt > 0) pause()
@@ -82,7 +91,42 @@ class CustomMealEngine(private val store: StateStore, private val ui: CustomMeal
         store.put("custom_receipts", receipts.toString())
         return JSONObject().put("status", "complete").put("receipts", receipts)
     }
-    fun log(plan: JSONObject): JSONObject {
+    private fun capture(error: Exception) {
+        try { ui.failureEvidence()?.let { evidence(it, error) } } catch (_: Exception) { }
+    }
+    fun log(plan: JSONObject): JSONObject = try { logItems(plan) } catch (error: Exception) {
+        capture(error)
+        val raw = store.get("write_intent")
+        if (raw.isNotBlank() && !JSONObject(raw).optBoolean("diary_save_pressed")) {
+            val journal = JSONObject(raw)
+            store.put("write_intent", "")
+            if (cleanupPrewrite) {
+                val catalog = journal.optJSONObject("item")?.optString("source") in setOf("existing", "saved")
+                try { if (catalog) ui.cancelExistingDraft() else ui.cancelCustomDraft() }
+                catch (cleanup: Exception) {
+                    error.addSuppressed(cleanup)
+                    // A created product's form refuses "cancel", but left open it blocks every later attempt: go back to the diary.
+                    if (!catalog) try { ui.cancelExistingDraft() } catch (second: Exception) { error.addSuppressed(second) }
+                }
+            }
+            if (error !is NutritionMismatch && error !is InterruptedException) {
+                val earlier = store.get("custom_receipts").let { it.isNotBlank() && it != "[]" } || store.get("custom_unverified").isNotBlank()
+                val nothing = if (earlier) "эта позиция не записана." else "ничего не записано."
+                val reason = if (error is ScreenTimeout) "FatSecret не открылся вовремя, $nothing"
+                    else (error.message ?: "Сбой экрана FatSecret.").trimEnd() + " " + nothing.replaceFirstChar { it.uppercase() }
+                throw PreCommitFailure(reason.take(700), if (journal.has("preview")) "before_commit" else "open_screen", error)
+            }
+        }
+        throw error
+    }
+    private fun saveProgress(plan: JSONObject, remaining: List<JSONObject>, receipts: org.json.JSONArray, unverified: List<String>, nextIndex: Int = 0) {
+        store.put("custom_progress_" + plan.optString("_execution_id"), JSONObject()
+            .put("attempt", plan.optInt("_attempt")).put("next_index", nextIndex).put("remaining", org.json.JSONArray(remaining)).put("receipts", receipts).put("unverified", org.json.JSONArray(unverified)).toString())
+    }
+    private fun markDiarySave() {
+        store.put("write_intent", JSONObject(store.get("write_intent")).put("diary_save_pressed", true).toString())
+    }
+    private fun logItems(plan: JSONObject): JSONObject {
         Meals.validate(plan)
         require(plan.getString("date") == LocalDate.now().toString()) { "Пока поддерживается только сегодняшний дневник." }
         val req = Telemetry.requestHash(plan.optString("_execution_id"))
@@ -92,12 +136,14 @@ class CustomMealEngine(private val store: StateStore, private val ui: CustomMeal
             if (it.optString("source") in setOf("existing", "saved")) require(!it.has("nutrition") && !it.has("barcode"))
             else { require(it.has("nutrition")) { "Для своей еды нужны КБЖУ." }; MealNutrition.validate(it) }
         }
-        val items = WholeMeal.items(plan)
-        val receipts = org.json.JSONArray()
-        val unverified = mutableListOf<String>()
+        val items = if (plan.optBoolean("_resume")) plan.objects("items") else WholeMeal.items(plan)
+        val receipts = plan.optJSONArray("_receipts") ?: org.json.JSONArray()
+        val unverified = plan.optJSONArray("_unverified")?.let { a -> (0 until a.length()).map { a.getString(it) }.toMutableList() } ?: mutableListOf()
         store.put("custom_receipts", receipts.toString())
-        store.put("custom_unverified", "")
-        for (item in items) {
+        store.put("custom_unverified", if (unverified.isEmpty()) "" else "1")
+        store.put("custom_remaining", org.json.JSONArray(items).toString())
+        saveProgress(plan, items, receipts, unverified)
+        for ((index, item) in items.withIndex()) {
             ui.renewExecutionScreen()
             progress("ИИ разобрал запрос. Открываю FatSecret и читаю дневник перед записью.")
             // An unreadable diary does not stop the write (a duplicate is cheap); it only makes verification impossible.
@@ -106,7 +152,7 @@ class CustomMealEngine(private val store: StateStore, private val ui: CustomMeal
                     val note = "Дневник перед записью прочитан не полностью, поэтому записанное нельзя сверить автоматически."
                     if (note !in notes) notes.add(note)
                 }
-            store.put("write_intent", JSONObject().put("mode", "custom").put("execution_id", plan.optString("_execution_id")).put("item", item).put("before", before.json()).toString())
+            store.put("write_intent", JSONObject().put("mode", "custom").put("execution_id", plan.optString("_execution_id")).put("attempt", plan.optInt("_attempt")).put("card_index", index).put("item", item).put("before", before.json()).toString())
             val saved = item.optString("source") == "saved"
             val existing = item.optString("source") in setOf("existing", "saved")
             progress(if (existing) "Ищу указанную существующую еду в FatSecret." else "Дневник прочитан. Вношу свою еду и КБЖУ в FatSecret.")
@@ -114,44 +160,26 @@ class CustomMealEngine(private val store: StateStore, private val ui: CustomMeal
                 store.put("write_intent", JSONObject(store.get("write_intent")).put("context", context).toString())
             }
             var savedDraft: SavedMealDraft? = null
-            val preview = try {
-                Telemetry.stage(req, if (existing) "prepare_existing" else "create_custom") {
+            val preview = Telemetry.stage(req, if (existing) "prepare_existing" else "create_custom") {
                     if (saved) ui.prepareSaved(plan.getString("meal"), item, onContext).also { savedDraft = it }.preview()
                     else if (existing) ui.prepareExisting(plan.getString("meal"), item, onContext)
                     else ui.createCustom(plan.getString("meal"), item, onContext)
-                }
-            } catch (error: Exception) {
-                if (error is InterruptedException) throw error
-                if (existing || (cleanupPrewrite && !ui.commitStarted())) {
-                    // Nothing was saved and Save was never pressed: the journal must not turn this into an "uncertain" write,
-                    // even when the screen is too broken to close the draft (the next request starts from the diary anyway).
-                    try {
-                        if (existing) ui.cancelExistingDraft() else ui.cancelCustomDraft()
-                    } catch (cleanupError: Exception) {
-                        error.addSuppressed(cleanupError)
-                    }
-                    store.put("write_intent", "")
-                    val reason = if (error is ScreenTimeout) "FatSecret не открылся вовремя, ничего не записано."
-                        else (error.message?.trimEnd()?.takeIf { it.isNotBlank() } ?: "Сбой экрана FatSecret.") + " Ничего не записано."
-                    throw PreCommitFailure(reason.take(700), "open_screen", error)
-                }
-                throw error
             }
-            if (!existing) MealNutrition.mismatch(item, preview)?.let { throw IllegalArgumentException(it) }
+            if (!existing) MealNutrition.mismatch(item, preview)?.let { throw NutritionMismatch(it) }
             val diaryName = if (existing) ui.diaryName() else null
             val intent = JSONObject(store.get("write_intent")).put("preview", preview)
             if (diaryName != null) intent.put("diary_name", diaryName)
             savedDraft?.let { intent.put("saved_recipe", it.json()) }
             store.put("write_intent", intent.toString())
             Telemetry.stage(req, "save") {
-                if (saved) ui.saveSaved(requireNotNull(savedDraft), plan.getString("meal"), ui.screenStamp())
-                else ui.save(preview, ui.screenStamp(), JSONObject(store.get("write_intent")).getString("context"))
+                if (saved) ui.saveSaved(requireNotNull(savedDraft), plan.getString("meal"), ui.screenStamp(), ::markDiarySave)
+                else ui.save(preview, ui.screenStamp(), JSONObject(store.get("write_intent")).getString("context"), ::markDiarySave)
             }
             progress("Сохранение отправлено. Проверяю запись в дневнике; повторно сохранять не буду.")
             var verified = false
             if (before.complete) for (attempt in 0 until 3) {
                 if (attempt > 0) pause()
-                val after = try { ui.snapshot(plan.getString("meal")) } catch (error: Exception) { if (error is InterruptedException) throw error; null }
+                val after = try { ui.snapshot(plan.getString("meal")) } catch (error: Exception) { if (error is InterruptedException) throw error; capture(error); null }
                 if (after != null && (savedDraft?.verified(before, after) ?: DiaryVerification.addedExactly(before, after, preview, diaryName))) { verified = true; break }
             }
             Telemetry.log("stage", req, verified, flags = mapOf("stage" to "verify", "diary_complete" to before.complete))
@@ -166,6 +194,8 @@ class CustomMealEngine(private val store: StateStore, private val ui: CustomMeal
                 store.put("custom_unverified", "1") // a later pre-commit failure must not look like "nothing was written"
                 store.put("last_result", "Возможно записано (дневник не сверен): " + preview.substringBefore('\n'))
             }
+            saveProgress(plan, items.drop(index + 1), receipts, unverified, index + 1)
+            store.put("custom_remaining", org.json.JSONArray(items.drop(index + 1)).toString())
             store.put("write_intent", "")
         }
         if (unverified.isNotEmpty()) return JSONObject().put("status", "uncertain").put("receipts", receipts)
@@ -175,3 +205,6 @@ class CustomMealEngine(private val store: StateStore, private val ui: CustomMeal
         return JSONObject().put("status", "complete").put("receipts", receipts).put("notes", allNotes)
     }
 }
+
+open class MealRefusal(message: String) : IllegalArgumentException(message)
+class NutritionMismatch(message: String) : MealRefusal(message)

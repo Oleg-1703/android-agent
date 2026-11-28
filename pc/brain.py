@@ -23,6 +23,7 @@ from meal_thread import MealThreads
 from nutrition import enrich, table, table_rows
 import telemetry
 import agent_look
+import agent_evidence
 import developer_inbox
 
 SCHEMA = {
@@ -588,8 +589,8 @@ nutrition or quantities; the executor reads them from the selected card.'''
 
     def job_state(self, key):
         job = self.jobs.get(key) or {}
-        # "failed" with saved receipts or after the commit started is not "nothing written": the model must say "check the diary".
-        if job.get("status") == "failed" and (job.get("receipts") or job.get("stage") == "after_commit"):
+        # Verified earlier cards do not make an unwritten remainder uncertain.
+        if job.get("status") == "failed" and not job.get("phone_pending") and (job.get("stage") == "after_commit" or (job.get("receipts") and job.get("stage") not in self.PRE_COMMIT_STAGES)):
             return "uncertain"
         return job.get("status")
 
@@ -597,6 +598,8 @@ nutrition or quantities; the executor reads them from the selected card.'''
 
     def on_phone_receipt(self, key, body):
         """A failure before the commit saved nothing: the confirmed meal returns to its thread as a draft (the phone offers the button)."""
+        if "attempt" in body:
+            return {}
         if body.get("status") != "failed" or body.get("stage") not in self.PRE_COMMIT_STAGES or body.get("receipts"):
             return {}
         reason = str(body.get("message") or "ничего не записано").strip().rstrip(".").strip()[:500]
@@ -808,7 +811,7 @@ nutrition or quantities; the executor reads them from the selected card.'''
             return {"status": "prepared", "target": "phone", "plan": plan}
         started = time.monotonic()
         try:
-            result = Emulator(self.cwd.parent.parent).log(plan)
+            result = Emulator(self.cwd.parent.parent, workspace=self.cwd).log(plan)
         except Exception as error:
             tele("emulator_run", ok=False, ms=int((time.monotonic() - started) * 1000), err_class=telemetry.exc_class(error))
             raise
@@ -859,6 +862,18 @@ class Handler(BaseHTTPRequestHandler):
         self.connection.settimeout(30)
         if not self.authorized():
             self.respond(401, {"error": "unauthorized"})
+            return
+        if self.path == "/v1/agent/evidence":
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 1 <= length <= 180000 or self.headers.get("Transfer-Encoding"):
+                    raise ValueError("invalid_evidence")
+                agent_evidence.save(json.loads(self.rfile.read(length)), self.server.cwd)
+                self.respond(200, {"accepted": True})
+            except (ValueError, TypeError, KeyError, AttributeError):
+                self.respond(400, {"error": "invalid_evidence"})
+            except OSError:
+                self.respond(503, {"error": "evidence_unavailable"})
             return
         if self.path == "/v1/agent/look":
             try:

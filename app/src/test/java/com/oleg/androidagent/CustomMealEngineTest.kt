@@ -155,7 +155,7 @@ class CustomMealEngineTest {
         screen.wrongNutrition = true
         try { engine.log(plan()); fail() } catch (_: IllegalArgumentException) {}
         assertEquals(0, screen.saves)
-        assertTrue(store.get("write_intent").isNotBlank())
+        assertEquals("", store.get("write_intent"))
     }
     @Test fun unverifiedSaveIsUncertainNotAFailureAndDoesNotBlockTheNextRequest() {
         screen.uncertain = true
@@ -229,15 +229,15 @@ class CustomMealEngineTest {
         assertEquals("1", store.get("custom_unverified"))
         assertEquals("", store.get("write_intent"))
     }
-    @Test fun failureAfterTheProductWasCreatedKeepsTheJournalAsUncertain() {
+    @Test fun failureAfterTheProductWasCreatedBeforeDiarySaveClearsJournal() {
         val late = object : CustomMealScreen by screen {
             override fun commitStarted() = true
             override fun createCustom(meal: String, item: JSONObject, onContext: (String) -> Unit): String = throw ScreenTimeout("portion screen")
         }
-        try { CustomMealEngine(store, late) {}.log(plan()); fail() } catch (error: ScreenTimeout) {
-            assertEquals("portion screen", error.message)
+        try { CustomMealEngine(store, late) {}.log(plan()); fail() } catch (error: PreCommitFailure) {
+            assertEquals("portion screen", error.cause!!.message)
         }
-        assertTrue(store.get("write_intent").isNotBlank())
+        assertEquals("", store.get("write_intent"))
     }
     @Test fun reconciliationOnlyReadsAndNeverRepeatsAWrite() {
         val before = screen.snapshot("breakfast")

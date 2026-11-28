@@ -125,6 +125,7 @@ class AgentService : Service() {
             }
             var failures = 0
             val info = try { packageManager.getPackageInfo(packageName, 0) } catch (_: Exception) { null }
+            store.put("app_version_code", (info?.longVersionCode ?: 29L).toString())
             Telemetry.log("app_start", n = mapOf("version_code" to (info?.longVersionCode ?: 0L).toInt(), "sdk" to android.os.Build.VERSION.SDK_INT),
                 flags = mapOf("version" to (info?.versionName?.takeIf { it.matches(Regex("[A-Za-z0-9_.+-]{1,32}")) } ?: "unknown"),
                     "write_secure" to (checkSelfPermission("android.permission.WRITE_SECURE_SETTINGS") == android.content.pm.PackageManager.PERMISSION_GRANTED),
@@ -134,11 +135,12 @@ class AgentService : Service() {
             var firstPoll = true
             fun quiet(action: () -> Unit) { try { action() } catch (_: java.io.IOException) { } catch (_: ApiFailure) { } }
             fun deliver(reply: CommandReply) {
-                val sentId = telegram.send(owner, reply.text, reply.confirm, if (reply.html) "HTML" else null)
-                if (reply.confirm && sentId > 0) {
+                val sentId = telegram.send(owner, reply.text, reply.confirm, if (reply.html) "HTML" else null, reply.finish)
+                if ((reply.confirm || reply.finish) && sentId > 0) {
                     // Only the newest draft keeps live buttons: an older draft must never confirm the newer plan.
-                    val previous = store.get("confirm_msg").toLongOrNull()
-                    store.put("confirm_msg", sentId.toString())
+                    val marker = if (reply.finish) "finish_msg" else "confirm_msg"
+                    val previous = store.get(marker).toLongOrNull()
+                    store.put(marker, sentId.toString())
                     if (previous != null && previous != sentId) quiet { telegram.clearButtons(owner, previous) }
                 }
                 store.put("last_delivery", System.currentTimeMillis().toString())
@@ -215,8 +217,8 @@ class AgentService : Service() {
                         if (config.optBoolean("pc_consent") && acceptedCallback != null) {
                             val decision = TelegramCallbacks.decide(acceptedCallback, owner, telegram.serverTimeSeconds())
                             if (decision is TelegramCallbacks.Decision.Accept && decision.confirm &&
-                                TelegramCallbacks.isCurrentDraft(acceptedCallback.getJSONObject("message").optLong("message_id"), store.get("confirm_msg"))) {
-                                accepted.accept(listOf(TelegramCallbacks.asMessage(acceptedCallback, true)), id + 1)
+                                TelegramCallbacks.isCurrentDraft(acceptedCallback.getJSONObject("message").optLong("message_id"), store.get(TelegramCallbacks.markerKey(acceptedCallback.optString("data"))))) {
+                                PcBrain(config, client, store).keepPress(TelegramCallbacks.asMessage(acceptedCallback, true), id + 1)
                             }
                         }
                         offset = id + 1
@@ -232,7 +234,8 @@ class AgentService : Service() {
                                 }
                                 is TelegramCallbacks.Decision.Accept -> {
                                     val source = callback.getJSONObject("message")
-                                    val current = TelegramCallbacks.isCurrentDraft(source.optLong("message_id"), store.get("confirm_msg"))
+                                    val marker = TelegramCallbacks.markerKey(callback.optString("data"))
+                                    val current = TelegramCallbacks.isCurrentDraft(source.optLong("message_id"), store.get(marker))
                                     quiet { telegram.answerCallback(callbackId, if (!current) "Кнопка устарела" else if (decision.confirm) "Записываю…" else "Отменяю") }
                                     quiet { telegram.clearButtons(owner, source.getLong("message_id")) }
                                     if (!current) {
@@ -240,7 +243,7 @@ class AgentService : Service() {
                                         quiet { telegram.send(owner, "Эта кнопка относится к уже обработанному или старому расчёту. Используй кнопки под последним расчётом или опиши еду заново.") }
                                         continue
                                     }
-                                    store.put("confirm_msg", "")
+                                    store.put(marker, "")
                                     store.put("last_message", System.currentTimeMillis().toString())
                                     val pressed = TelegramCallbacks.asMessage(callback, decision.confirm)
                                     // The confirmation is an ordinary owner text; no batching grace for a button.

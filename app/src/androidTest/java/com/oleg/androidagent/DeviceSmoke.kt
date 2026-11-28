@@ -526,20 +526,27 @@ class DeviceSmoke : Instrumentation() {
                     input.delete()
                     val screen = FatUi(targetContext)
                     inspectedUi = screen
+                    var failureEvidence: JSONObject? = null
                     try {
-                        val receipt = CustomMealEngine(store, screen, cleanupPrewrite = !request.optBoolean("_inspect_failure")).log(request)
+                        val receipt = CustomMealEngine(store, screen, cleanupPrewrite = !request.optBoolean("_inspect_failure"), evidence = { tree, error ->
+                            failureEvidence = JSONObject().put("job", request.getString("_execution_id")).put("stage", screen.searchState.substringBefore(' ').take(64))
+                                .put("error", (error.message ?: error.javaClass.simpleName).take(700)).put("screen", tree)
+                        }).log(request)
                         receipt.put("execution_id", request.getString("_execution_id"))
+                        failureEvidence?.let { receipt.put("evidence", it) }
                         output.writeText(receipt.toString())
                         result.putString("stream", "PASS: owner custom meal saved and verified\n")
                     } catch (e: Exception) {
                         val rawJournal = store.get("write_intent")
-                        val canReconcile = rawJournal.isNotBlank() && JSONObject(rawJournal).has("preview") &&
+                        val marked = rawJournal.isNotBlank() && JSONObject(rawJournal).optBoolean("diary_save_pressed")
+                        val canReconcile = marked && JSONObject(rawJournal).has("preview") &&
                             JSONObject(rawJournal).optString("execution_id") == request.getString("_execution_id")
-                        output.writeText(JSONObject().put("status", if (store.get("write_intent").isBlank()) "failed" else "uncertain")
+                        output.writeText(JSONObject().put("status", if (marked || store.get("custom_unverified").isNotBlank()) "uncertain" else "failed")
                             .put("can_reconcile", canReconcile)
                             .put("execution_id", request.getString("_execution_id"))
                             .put("receipts", org.json.JSONArray(store.get("custom_receipts").ifBlank { "[]" }))
-                            .put("message", e.message?.take(700)).put("stage", screen.searchState).toString())
+                            .put("message", e.message?.take(700)).put("stage", if (marked) "after_commit" else "before_commit")
+                            .put("ui_state", screen.searchState).put("evidence", failureEvidence).toString())
                         throw e
                     }
                 }

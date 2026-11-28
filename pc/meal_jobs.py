@@ -12,6 +12,8 @@ import threading
 import time
 import uuid
 
+import agent_evidence
+
 from barcodes import lookup
 
 
@@ -64,7 +66,8 @@ def validate_plan(plan):
 
 
 class Emulator:
-    def __init__(self, tools, serial="emulator-5556"):
+    def __init__(self, tools, serial="emulator-5556", workspace=None):
+        self.workspace = workspace
         self.adb = Path(tools) / "sdk/platform-tools/adb.exe"
         self.serial = serial
 
@@ -87,6 +90,12 @@ class Emulator:
             result = json.loads(output)
         except ValueError:
             raise RuntimeError("Исполнитель не вернул подтверждение. Проверь дневник; повторять запрос автоматически нельзя.") from None
+        evidence = result.pop("evidence", None)
+        if evidence and self.workspace is not None:
+            try:
+                agent_evidence.save(evidence, self.workspace)
+            except (ValueError, TypeError, OSError):
+                pass  # Diagnostics never change a diary outcome.
         if result.get("execution_id") != execution_id:
             raise RuntimeError("Нельзя подтвердить результат текущего запроса. Проверь дневник; повтор запрещён.")
         if result.get("status") == "uncertain" and result.get("can_reconcile"):
@@ -177,7 +186,13 @@ class MealJobs:
     def finish_phone(self, key, result):
         if not isinstance(result, dict) or result.get('status') not in {'complete', 'failed', 'uncertain'}:
             raise ValueError('invalid_receipt')
-        if set(result) - {'status', 'receipts', 'message', 'notes', 'sources', 'stage', 'ui_state'}:
+        if set(result) - {'status', 'receipts', 'message', 'notes', 'sources', 'stage', 'ui_state', 'phone_pending', 'attempt'}:
+            raise ValueError('invalid_receipt')
+        if type(result.get('attempt', 0)) is not int or not 0 <= result.get('attempt', 0) <= 10000:
+            raise ValueError('invalid_receipt')
+        if type(result.get('phone_pending', False)) is not bool:
+            raise ValueError('invalid_receipt')
+        if result.get('phone_pending') and (result['status'] not in {'failed', 'uncertain'} or (result.get('stage') not in {'before_commit', 'open_screen'} and not (result['status'] == 'uncertain' and result.get('stage') == 'after_commit'))):
             raise ValueError('invalid_receipt')
         receipts = result.get('receipts', [])
         if not isinstance(receipts, list) or len(receipts) > 10:
@@ -192,7 +207,14 @@ class MealJobs:
             old = db.execute('SELECT state,result FROM jobs WHERE id=?', (key,)).fetchone()
             if old is None or json.loads(old[1]).get('target') != 'phone':
                 raise ValueError('wrong_executor')
-            if old[0] not in {'executing', 'uncertain'}:
+            previous = json.loads(old[1])
+            # A later phone attempt continues only its unwritten remainder under the original claim.
+            if 'attempt' in previous and result.get('attempt', 0) < previous['attempt']:
+                return {'status': 'accepted'}
+            continuing = (previous.get('phone_pending') and result.get('attempt', 0) > previous.get('attempt', 0))
+            if continuing and receipts[:len(previous.get('receipts', []))] != previous.get('receipts', []):
+                raise ValueError('receipt_conflict')
+            if old[0] not in {'executing', 'uncertain'} and not continuing:
                 if json.loads(old[1]) == data:
                     return {'status': 'accepted'}
                 raise ValueError('receipt_conflict')

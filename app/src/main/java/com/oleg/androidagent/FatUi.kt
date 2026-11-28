@@ -53,47 +53,8 @@ class FatUi(private val context: Context, private val beforeCustomCommit: () -> 
             var last: org.json.JSONObject? = null
             var previous: String? = null
             while (SystemClock.elapsedRealtime() < deadline) {
-                val current = main {
-                    requireReadyOnMainState()
-                    val active = FatAccessibilityService.instance?.rootInActiveWindow
-                    try {
-                        if (active?.packageName?.toString() != FatAccessibilityService.FATSECRET_PACKAGE) null
-                        else {
-                            val display = context.getSystemService(android.view.WindowManager::class.java).maximumWindowMetrics.bounds
-                            var visited = 0
-                            var cut = false
-                            val collected = mutableListOf<AgentLook.Node>()
-                            fun walk(node: AccessibilityNodeInfo, depth: Int) {
-                                if (depth > 60 || visited >= 3000 || collected.size >= 301) { cut = true; return }
-                                visited++
-                                if (node.packageName?.toString() != FatAccessibilityService.FATSECRET_PACKAGE) return
-                                val bounds = Rect()
-                                node.getBoundsInScreen(bounds)
-                                if (node.isVisibleToUser && bounds.intersect(0, 0, display.width(), display.height())) {
-                                    val flags = listOf("clickable" to node.isClickable, "long-clickable" to node.isLongClickable,
-                                        "scrollable" to node.isScrollable, "editable" to node.isEditable, "checkable" to node.isCheckable,
-                                        "checked" to node.isChecked, "selected" to node.isSelected, "focused" to node.isFocused,
-                                        "disabled" to !node.isEnabled).filter { it.second }.map { it.first }
-                                    val password = node.isPassword
-                                    collected.add(AgentLook.Node(node.className?.toString().orEmpty(),
-                                        if (password) "" else node.text?.toString().orEmpty(),
-                                        if (password) "" else node.contentDescription?.toString().orEmpty(),
-                                        node.viewIdResourceName.orEmpty(), flags,
-                                        listOf(bounds.left, bounds.top, bounds.right, bounds.bottom), password))
-                                }
-                                for (i in 0 until node.childCount) {
-                                    val child = node.getChild(i) ?: continue
-                                    try { walk(child, depth + 1) } finally { child.recycle() }
-                                    if (collected.size >= 301 || visited >= 3000) { cut = true; break }
-                                }
-                            }
-                            walk(active!!, 0)
-                            AgentLook.screen(display.width(), display.height(), collected.asSequence()).also {
-                                if (cut) it.put("truncated", true)
-                            }
-                        }
-                    } finally { active?.recycle() }
-                }
+                requireReadyOnMainState()
+                val current = failureEvidence()
                 if (current != null) {
                     last = current
                     if (current.toString() == previous) break
@@ -104,6 +65,47 @@ class FatUi(private val context: Context, private val beforeCustomCommit: () -> 
             requireNotNull(last) { "Не удалось прочитать FatSecret. Открой его и повтори /look." }
         }
     }
+    override fun failureEvidence(): org.json.JSONObject? = main {
+        val active = FatAccessibilityService.instance?.rootInActiveWindow
+        try {
+            if (active?.packageName?.toString() != FatAccessibilityService.FATSECRET_PACKAGE) null
+            else {
+                val display = context.getSystemService(android.view.WindowManager::class.java).maximumWindowMetrics.bounds
+                var visited = 0
+                var cut = false
+                val collected = mutableListOf<AgentLook.Node>()
+                fun walk(node: AccessibilityNodeInfo, depth: Int) {
+                    if (depth > 60 || visited >= 3000 || collected.size >= 301) { cut = true; return }
+                    visited++
+                    if (node.packageName?.toString() != FatAccessibilityService.FATSECRET_PACKAGE) return
+                    val bounds = Rect()
+                    node.getBoundsInScreen(bounds)
+                    if (node.isVisibleToUser && bounds.intersect(0, 0, display.width(), display.height())) {
+                        val flags = listOf("clickable" to node.isClickable, "long-clickable" to node.isLongClickable,
+                            "scrollable" to node.isScrollable, "editable" to node.isEditable, "checkable" to node.isCheckable,
+                            "checked" to node.isChecked, "selected" to node.isSelected, "focused" to node.isFocused,
+                            "disabled" to !node.isEnabled).filter { it.second }.map { it.first }
+                        val password = node.isPassword
+                        collected.add(AgentLook.Node(node.className?.toString().orEmpty(),
+                            if (password) "" else node.text?.toString().orEmpty(),
+                            if (password) "" else node.contentDescription?.toString().orEmpty(),
+                            node.viewIdResourceName.orEmpty(), flags,
+                            listOf(bounds.left, bounds.top, bounds.right, bounds.bottom), password))
+                    }
+                    for (i in 0 until node.childCount) {
+                        val child = node.getChild(i) ?: continue
+                        try { walk(child, depth + 1) } finally { child.recycle() }
+                        if (collected.size >= 301 || visited >= 3000) { cut = true; break }
+                    }
+                }
+                walk(active!!, 0)
+                AgentLook.screen(display.width(), display.height(), collected.asSequence()).also {
+                    if (cut) it.put("truncated", true)
+                }
+            }
+        } finally { active?.recycle() }
+    }
+
     private fun requireReadyOnMainState() {
         require(context.getSystemService(android.os.PowerManager::class.java).isInteractive &&
             !context.getSystemService(KeyguardManager::class.java).isKeyguardLocked) { "Разблокируй телефон и повтори /look." }
@@ -138,7 +140,7 @@ class FatUi(private val context: Context, private val beforeCustomCommit: () -> 
         }
     }
     private fun root(): AccessibilityNodeInfo {
-        require(screenLease?.active != false) { "Время управления экраном истекло. Проверь результат; повторного сохранения не было." }
+        require(screenLease?.active != false) { "Время управления экраном истекло; повторного сохранения не было." }
         require(context.getSystemService(android.os.PowerManager::class.java).isInteractive) { "Включи экран телефона и открой FatSecret." }
         require(!context.getSystemService(KeyguardManager::class.java).isKeyguardLocked) { "Разблокируй телефон. Агент не обходит блокировку экрана." }
         val service = requireNotNull(FatAccessibilityService.instance) { "Включи специальные возможности Android Agent в настройках телефона." }
@@ -786,7 +788,7 @@ class FatUi(private val context: Context, private val beforeCustomCommit: () -> 
             require(summary.size == 1) { "Не удалось прочитать итоговые КБЖУ своей еды." }
             val values = Regex("[0-9]+(?:[.,][0-9]+)?").findAll(summary.single()).map { it.value.replace(',', '.').toBigDecimal() }.toList()
             val expected = listOf("100", per100("calories"), per100("fat"), per100("carbs"), per100("protein")).map { it.toBigDecimal() }
-            require(values.size == expected.size && values.indices.all { values[it].compareTo(expected[it]) == 0 }) { "FatSecret изменил введённые КБЖУ. Сохранение остановлено." }
+            if (values.size != expected.size || values.indices.any { values[it].compareTo(expected[it]) != 0 }) throw NutritionMismatch("FatSecret изменил введённые КБЖУ. Сохранение остановлено.")
         }
         return finishPreparedCustom(item)
     }
@@ -826,7 +828,7 @@ class FatUi(private val context: Context, private val beforeCustomCommit: () -> 
             val summary = text("custom_entry_product_info_row_value").single { it.contains("Calories:") || it.contains("Калории:") }
             val actual = Regex("[0-9]+(?:[.,][0-9]+)?").findAll(summary).map { it.value.replace(',', '.').toBigDecimal() }.toList()
             val expected = listOf(java.math.BigDecimal("100"), value("calories"), value("fat"), value("carbs"), value("protein"))
-            require(actual.size == expected.size && actual.indices.all { actual[it].compareTo(expected[it]) == 0 }) { "КБЖУ своей еды изменились. Запись остановлена." }
+            if (actual.size != expected.size || actual.indices.any { actual[it].compareTo(expected[it]) != 0 }) throw NutritionMismatch("КБЖУ своей еды изменились. Запись остановлена.")
         }
         searchState = "custom_form_ready"
         beforeCustomCommit()
@@ -977,7 +979,7 @@ class FatUi(private val context: Context, private val beforeCustomCommit: () -> 
                 chosen = row to found.getValue(row)
             }
         }
-        requireNotNull(chosen) { "Проверил варианты поиска, подходящую еду однозначно не нашёл. Уточни название, бренд или размер; ничего не записано." }
+        if (chosen == null) throw MealRefusal("Проверил варианты поиска, подходящую еду однозначно не нашёл. Уточни название, бренд или размер; ничего не записано.")
         val (expected, query) = chosen
         existingCandidates(meal, query)
         onContext(searchContext())
@@ -1066,18 +1068,18 @@ class FatUi(private val context: Context, private val beforeCustomCommit: () -> 
         val selected = if (matching.isNotEmpty()) matching.first() else {
             val candidates = rows.entries.take(80)
             val choice = candidateResolver?.invoke(item, candidates.map { it.value }, true)
-            requireNotNull(choice) { "Подходящая сохранённая еда не найдена. Уточни её название или состав." }
+            if (choice == null) throw MealRefusal("Подходящая сохранённая еда не найдена. Уточни её название или состав.")
             require(choice in candidates.indices)
             candidates[choice]
         }
         val duplicates = rows.entries.filter { FoodSearch.words(it.value.name) == FoodSearch.words(selected.value.name) }
-        require(duplicates.size <= 4) { "Слишком много разных сохранённых вариантов с одним названием." }
+        if (duplicates.size > 4) throw MealRefusal("Слишком много разных сохранённых вариантов с одним названием.")
         var expected: SavedMealDraft? = null
         for (duplicate in duplicates) {
             val currentRows = savedList(meal)
             require(currentRows[duplicate.key] == duplicate.value) { "Сохранённая еда изменилась." }
             val draft = inspectSaved(duplicate.key, duplicate.value, meal)
-            if (expected != null) require(draft.copy(name = "") == expected.copy(name = "")) { "С одним названием сохранены разные блюда. Уточни состав или КБЖУ нужного варианта." }
+            if (expected != null && draft.copy(name = "") != expected.copy(name = "")) throw MealRefusal("С одним названием сохранены разные блюда. Уточни состав или КБЖУ нужного варианта.")
             expected = draft
             cancelExistingDraft()
         }
@@ -1089,7 +1091,8 @@ class FatUi(private val context: Context, private val beforeCustomCommit: () -> 
         beforeCustomCommit()
         return draft
     }
-    override fun saveSaved(draft: SavedMealDraft, meal: String, stamp: String) {
+    override fun saveSaved(draft: SavedMealDraft, meal: String, stamp: String) = saveSaved(draft, meal, stamp) {}
+    override fun saveSaved(draft: SavedMealDraft, meal: String, stamp: String, beforeDiarySave: () -> Unit) {
         main {
             require(requireNotNull(FatAccessibilityService.instance).screenStamp == stamp)
             require(text("recipe_header_tv").single().trim() == draft.name)
@@ -1097,7 +1100,9 @@ class FatUi(private val context: Context, private val beforeCustomCommit: () -> 
             require(text("fem_title").single().lowercase() in setOf("add to my diary", "добавить в мой дневник"))
             customCommitStarted = true
             searchState = "saved_meal_save"
-            click(nodes("fem_save_btn").single())
+            val button = nodes("fem_save_btn").single()
+            beforeDiarySave()
+            click(button)
         }
         SystemClock.sleep(500)
         diary(allowDraft = true)
@@ -1109,7 +1114,7 @@ class FatUi(private val context: Context, private val beforeCustomCommit: () -> 
         waitFor { nodes("fem_dialog_spinner_item_text").isNotEmpty() }
         main {
             val gramsOption = nodes("fem_dialog_spinner_item_text").filter { it.text?.toString()?.trim() in setOf("g", "г") }
-            require(gramsOption.size == 1) { "У этого продукта нет порции в граммах. Выбери другой продукт." }
+            if (gramsOption.size != 1) throw MealRefusal("У этого продукта нет порции в граммах. Выбери другой продукт.")
             click(gramsOption.single())
         }
         waitFor { nodes("fem_save_btn").size == 1 && nodes("portions_count_et").singleOrNull()?.isEditable == true }
@@ -1146,19 +1151,29 @@ class FatUi(private val context: Context, private val beforeCustomCommit: () -> 
             "${text("calories_tv").singleOrNull().orEmpty()} ккал; Б ${text("protein_tv").singleOrNull().orEmpty()}, Ж ${text("fat_tv").singleOrNull().orEmpty()}, У ${text("carbohydrates_tv").singleOrNull().orEmpty()}"
     }
     /** Caller must commit the write journal before this single, never-retried click. */
-    override fun save(expectedPreview: String, expectedStamp: String, expectedContext: String) {
+    override fun save(expectedPreview: String, expectedStamp: String, expectedContext: String) = save(expectedPreview, expectedStamp, expectedContext) {}
+    override fun save(expectedPreview: String, expectedStamp: String, expectedContext: String, beforeDiarySave: () -> Unit) {
         main {
             require(requireNotNull(FatAccessibilityService.instance).screenStamp == expectedStamp && previewOnMain() == expectedPreview) {
-                "Экран изменился перед сохранением. Запись заблокирована до ручной проверки."
+                "Экран изменился перед сохранением, сохранение не нажато."
             }
             val save = nodes("fem_save_btn")
             require(save.size == 1)
+            // Custom cards write here; catalog cards only select an item for the toolbar commit.
+            if (existingIdentity == null) beforeDiarySave()
             click(save.single())
         }
         // Custom foods commit directly; catalog results can require a second toolbar save.
-        waitFor { (nodes("multi_add_save_section_holder").size == 1 && text("multi_add_save").singleOrNull() == "1") ||
-            (nodes("date_in_navigation_bar").size == 1 && nodes("multi_add_save_section_holder").isEmpty()) }
-        if (main { nodes("date_in_navigation_bar").size == 1 && nodes("multi_add_save_section_holder").isEmpty() }) return
+        var staged = false
+        try {
+            waitFor { (nodes("multi_add_save_section_holder").size == 1 && text("multi_add_save").singleOrNull() == "1") ||
+                (nodes("date_in_navigation_bar").size == 1 && nodes("multi_add_save_section_holder").isEmpty()) }
+            staged = !main { nodes("date_in_navigation_bar").size == 1 && nodes("multi_add_save_section_holder").isEmpty() }
+        } finally {
+            // Without the basket on screen the first click of a catalog card may itself have written the diary.
+            if (!staged && existingIdentity != null) beforeDiarySave()
+        }
+        if (!staged) return
         main {
             require(contextOnMain() == expectedContext) { "Дата или приём пищи изменились. Запись остановлена." }
             val checked = nodes("multi_add_item_checked").filter { it.isChecked }
@@ -1175,6 +1190,7 @@ class FatUi(private val context: Context, private val beforeCustomCommit: () -> 
             }
             val commit = nodes("multi_add_save_section_holder")
             require(commit.size == 1)
+            beforeDiarySave()
             click(commit.single())
         }
         waitFor { nodes("date_in_navigation_bar").size == 1 && nodes("multi_add_save_section_holder").isEmpty() }

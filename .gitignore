@@ -27,3 +27,5 @@ reports/
 agent-looks/
 pc/uilab/results/
 pc/uilab/dumper/*.jar
+
+agent-evidence/

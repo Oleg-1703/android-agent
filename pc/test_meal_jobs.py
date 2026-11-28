@@ -143,6 +143,44 @@ class JobTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.jobs.finish_phone(key, {'status': 'failed', 'message': 'overwrite'})
 
+    def test_phone_remainder_continues_original_claim_without_model(self):
+        key = self.prepare_phone()
+        self.jobs.claim_phone(key)
+        saved = [{'preview': 'first card'}]
+        pending = {'status': 'failed', 'stage': 'before_commit', 'receipts': saved,
+                   'phone_pending': True, 'attempt': 1}
+        self.jobs.finish_phone(key, pending)
+        self.jobs.close()
+        self.jobs = MealJobs(self.path, self.processor)
+        self.assertEqual(self.jobs.claim_phone(key)['status'], 'already_started')
+        final = {'status': 'complete', 'receipts': saved + [{'preview': 'second card'}], 'attempt': 2}
+        self.jobs.finish_phone(key, final)
+        self.jobs.finish_phone(key, pending)  # delayed old receipt cannot overwrite the new one
+        self.assertEqual(self.jobs.get(key)['receipts'], final['receipts'])
+        self.assertEqual(self.jobs.get(key)['status'], 'complete')
+        self.assertEqual(self.processor.call_count, 1)
+
+    def test_phone_remainder_cannot_drop_verified_receipts_or_resume_after_commit(self):
+        key = self.prepare_phone()
+        self.jobs.claim_phone(key)
+        pending = {'status': 'failed', 'stage': 'before_commit', 'receipts': [{'preview': 'first'}],
+                   'phone_pending': True, 'attempt': 1}
+        self.jobs.finish_phone(key, pending)
+        with self.assertRaises(ValueError):
+            self.jobs.finish_phone(key, {'status': 'complete', 'receipts': [{'preview': 'second'}], 'attempt': 2})
+        with self.assertRaises(ValueError):
+            self.jobs.finish_phone(key, {**pending, 'stage': 'after_commit'})
+
+    def test_uncertain_card_is_not_replayed_but_later_unwritten_cards_can_finish(self):
+        key = self.prepare_phone()
+        self.jobs.claim_phone(key)
+        self.jobs.finish_phone(key, {'status': 'uncertain', 'stage': 'after_commit', 'receipts': [],
+                                    'phone_pending': True, 'attempt': 1})
+        result = {'status': 'uncertain', 'stage': 'after_commit', 'receipts': [{'preview': 'later card verified'}], 'attempt': 2}
+        self.jobs.finish_phone(key, result)
+        self.assertEqual(self.jobs.get(key)['receipts'], result['receipts'])
+        self.assertEqual(self.processor.call_count, 1)
+
     def test_restarted_phone_execution_never_gets_another_claim(self):
         key = self.prepare_phone()
         self.jobs.claim_phone(key)
@@ -176,6 +214,21 @@ class ExecutorTests(unittest.TestCase):
         result = executor.log({'_execution_id': 'e' * 64})
         self.assertEqual(result['status'], 'complete')
         self.assertEqual([call.args[0] for call in executor.instrument.call_args_list], ['custom-meal', 'custom-reconcile'])
+
+    def test_emulator_failure_evidence_is_saved_locally_and_removed_from_receipt(self):
+        from test_agent_look import request
+        screen = request()
+        screen.pop('task')
+        evidence = {'job': 'e' * 64, 'stage': 'custom_portion', 'error': 'screen failed', 'screen': screen}
+        with tempfile.TemporaryDirectory() as folder:
+            executor = Emulator('unused', workspace=Path(folder))
+            executor.instrument = Mock()
+            executor.run = Mock(side_effect=[b'1', b'', json.dumps({'execution_id': 'e' * 64,
+                'status': 'failed', 'stage': 'before_commit', 'receipts': [], 'evidence': evidence}).encode()])
+            result = executor.log({'_execution_id': 'e' * 64})
+            self.assertNotIn('evidence', result)
+            self.assertEqual(len(list((Path(folder) / 'agent-evidence').glob('*.json'))), 1)
+            self.assertEqual(executor.instrument.call_count, 1)
 
     def test_stale_result_is_never_accepted_for_another_request(self):
         executor = Emulator('unused')

@@ -13,6 +13,11 @@ object StaleWrite {
         if (raw.isBlank()) return null
         val preview = try {
             val journal = JSONObject(raw)
+            // Only journals that carry "attempt" know the mark; an older app's journal keeps its note.
+            if (journal.optString("mode") == "custom" && journal.has("attempt") && !journal.optBoolean("diary_save_pressed")) {
+                store.put("write_intent", "")
+                return null
+            }
             journal.optString("preview").ifBlank { journal.optJSONObject("draft")?.optString("preview").orEmpty() }
         } catch (_: Exception) { "" }
         store.put("write_intent", "")

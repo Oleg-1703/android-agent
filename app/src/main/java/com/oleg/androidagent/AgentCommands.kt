@@ -5,11 +5,11 @@ import org.json.JSONObject
 import java.time.LocalDate
 import java.util.Locale
 
-data class CommandReply(val text: String, val stop: Boolean = false, val confirm: Boolean = false, val html: Boolean = false) {
+data class CommandReply(val text: String, val stop: Boolean = false, val confirm: Boolean = false, val html: Boolean = false, val finish: Boolean = false) {
     companion object {
         /** Wraps a PcBrain string: HTML-marked text is sent with parse_mode HTML, anything else stays plain. */
-        fun of(text: String, confirm: Boolean = false) =
-            if (MealTable.isMarked(text)) CommandReply(MealTable.unmark(text), confirm = confirm, html = true) else CommandReply(text, confirm = confirm)
+        fun of(text: String, confirm: Boolean = false, finish: Boolean = false) =
+            if (MealTable.isMarked(text)) CommandReply(MealTable.unmark(text), confirm = confirm, html = true, finish = finish) else CommandReply(text, confirm = confirm, finish = finish)
     }
 }
 
@@ -38,13 +38,22 @@ class AgentCommands(
         try { telegram.progress(config.getLong("chat_id"), status) }
         catch (_: java.io.IOException) { /* A lost progress message must not interrupt a diary write. */ }
     }.also { ui?.searchProgress = it }
+    private fun executeMeal(screen: FatUi, telegram: TelegramApi, plan: JSONObject): JSONObject {
+        val resolver = screen.candidateResolver
+        if (plan.optBoolean("_resume")) screen.candidateResolver = null
+        try {
+            return CustomMealEngine(store, screen, progress = progress(telegram), evidence = { tree, error ->
+                PcBrain(config, client, store).evidence(plan.optString("_execution_id"), screen.searchState, error, tree)
+            }).log(plan)
+        } finally { screen.candidateResolver = resolver }
+    }
     fun resumePhone(telegram: TelegramApi): List<CommandReply> {
         if (!hasPendingPhone()) return emptyList()
         val screen = requireNotNull(ui)
         return PcBrain(config, client, store).resumePhoneRendered({ screen.canExecute() },
             { screen.searchState + " " + screen.diaryRangeState }, { screen.withExecutionScreen(it) }) { plan ->
-            CustomMealEngine(store, screen, progress = progress(telegram)).log(plan)
-        }.map { CommandReply.of(it.text, it.confirm) }
+            executeMeal(screen, telegram, plan)
+        }.map { CommandReply.of(it.text, it.confirm, it.finish) }
     }
     private val engine = MealEngine(store, diary)
     private val apiConnected: Boolean get() = config.optString("fs_token").isNotBlank() && config.optString("fs_token_secret").isNotBlank()
@@ -150,15 +159,21 @@ class AgentCommands(
     private fun handleUi(message: JSONObject, telegram: TelegramApi, text: String, command: String, natural: String): CommandReply {
         val screen = requireNotNull(ui)
         val brain = PcBrain(config, client, store)
+        if (command == "/finish") {
+            val reply = brain.finishUnfinished({ screen.canExecute() }, { screen.searchState }, { screen.withExecutionScreen(it) }) { plan ->
+                executeMeal(screen, telegram, plan)
+            }
+            return CommandReply.of(reply.text, reply.confirm, reply.finish)
+        }
         val batch = if (message.has("agent_batch")) message.objects("agent_batch") else listOf(message)
         if (config.optBoolean("pc_consent") && MealBatch.eligible(message)) return try {
             val submitted = brain.submit(batch, telegram, phoneStage = { screen.searchState + " " + screen.diaryRangeState }, progress = progress(telegram),
                 phoneReady = { screen.canExecute() }, phoneSession = { screen.withExecutionScreen(it) }) { plan ->
-                CustomMealEngine(store, screen, progress = progress(telegram)).log(plan)
+                executeMeal(screen, telegram, plan)
             }
             // Any meal answer that is not a new draft (receipt, question, "ок") retires the buttons of the previous draft.
             if (!brain.lastConfirm) store.put("confirm_msg", "")
-            CommandReply.of(submitted, brain.lastConfirm)
+            CommandReply.of(submitted, brain.lastConfirm, brain.lastFinish)
         }
             catch (_: java.io.IOException) { CommandReply("Не получил результат ПК. Запрос мог сохраниться на ПК. Не отправляй ту же еду повторно; проверь /status.") }
         if (config.optBoolean("pc_consent") && (command == "/status" || natural == "статус")) return CommandReply.of(brain.jobStatus())
@@ -178,6 +193,7 @@ class AgentCommands(
                     (if (store.get("write_intent").isNotBlank()) "Последняя запись не сверена: проверь дневник. Новые запросы это не блокирует." else "Непроверенных записей нет.")
             )
             command == "/cancel" || natural in setOf("отмена", "отмени", "отмени черновик") -> {
+                brain.dropUnfinished()
                 store.put("pc_dialogue", "")
                 store.put("confirm_msg", "")
                 if (config.optBoolean("pc_consent")) brain.cancelDraft()

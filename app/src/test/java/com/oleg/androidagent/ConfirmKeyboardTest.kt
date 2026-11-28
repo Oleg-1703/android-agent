@@ -36,6 +36,14 @@ class ConfirmKeyboardTest {
         assertEquals("meal:cancel", rows.getJSONArray(1).getJSONObject(0).getString("callback_data"))
     }
 
+    @Test fun unfinishedMealHasExactlyOneFinishButton() {
+        val rows = TelegramApi.finishButtons().getJSONArray("inline_keyboard")
+        assertEquals(1, rows.length()); assertEquals(1, rows.getJSONArray(0).length())
+        val button = rows.getJSONArray(0).getJSONObject(0)
+        assertEquals("Доделать", button.getString("text"))
+        assertEquals(TelegramApi.CALLBACK_FINISH, button.getString("callback_data"))
+    }
+
     @Test fun ordinaryReplyKeepsTheUsualKeyboardAndPlainText() {
         val fields = sent(false)
         val rows = JSONObject(fields.getValue("reply_markup")).getJSONArray("keyboard")
