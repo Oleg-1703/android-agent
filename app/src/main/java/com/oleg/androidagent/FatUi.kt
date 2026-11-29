@@ -457,7 +457,7 @@ class FatUi(private val context: Context, private val beforeCustomCommit: () -> 
         }
         trace.step = "check_entries"
         val entries = content.filter { it.second.kind == "entry" }.map { (_, row) ->
-            require(row.title.isNotBlank() && row.detail.isNotBlank() && row.calories.matches(Regex("[0-9]+")))
+            require(row.title.isNotBlank() && row.detail.isNotBlank() && DiaryVerification.calories(row.calories) != null)
             DiaryEntry(row.title, row.detail, row.calories)
         }
         if (!DiarySectionProof.complete(expectedCount, entries.size,

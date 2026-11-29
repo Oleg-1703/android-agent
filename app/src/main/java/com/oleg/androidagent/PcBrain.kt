@@ -229,6 +229,7 @@ class PcBrain(private val config: JSONObject, httpClient: OkHttpClient, private 
     fun evidence(job: String, stage: String, error: Exception, screen: JSONObject) {
         val body = JSONObject().put("job", job).put("stage", stage.substringBefore(' ').take(64).ifBlank { "meal" })
             .put("error", (error.message ?: error.javaClass.simpleName).take(700)).put("screen", screen)
+        if (error is DiaryVerificationFailure) body.put("diary", error.diary)
         Thread({
             try {
                 val request = jobRequest("v1/agent/evidence").post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType())).build()

@@ -20,10 +20,11 @@ class DiaryVerificationTest {
         assertFalse(verify(listOf(old, banana, banana)))
     }
     @Test fun ChangedExistingRowFails() { assertFalse(verify(listOf(old.copy(calories = "301"), banana))) }
-    @Test fun wrongQuantityNameOrCaloriesFail() {
+    @Test fun wrongQuantityOrCaloriesFail() {
         assertFalse(verify(listOf(old, banana.copy(portion = "2 g"))))
-        assertFalse(verify(listOf(old, banana.copy(name = "Other"))))
-        assertFalse(verify(listOf(old, banana.copy(calories = "2"))))
+        assertTrue(verify(listOf(old, banana.copy(name = "Other"))))
+        assertTrue(verify(listOf(old, banana.copy(calories = "2"))))
+        assertFalse(verify(listOf(old, banana.copy(calories = "2,01"))))
     }
     @Test fun incompleteOrDifferentContextFails() {
         assertFalse(verify(listOf(old, banana), false))
@@ -37,6 +38,31 @@ class DiaryVerificationTest {
     }
     @Test fun displayFormatAmbiguityFailsClosed() {
         assertFalse(DiaryVerification.addedExactly(before, before.copy(entries = listOf(old, banana)), "Banana: 1 g"))
-        assertFalse(verify(listOf(old, banana.copy(portion = "1 g, serving"))))
+        assertTrue(verify(listOf(old, banana.copy(portion = "1 g, serving"))))
+    }
+
+    @Test fun renamedOldAndNewRowsAreVerifiedByNumbers() {
+        assertTrue(verify(listOf(old.copy(name = "New spelling", portion = "Brand, 200,00\u00a0г", calories = "300,0\u00a0ккал"), banana.copy(name = "Other"))))
+    }
+    @Test fun extraDetailTextAndThousandsSpacesAreAccepted() {
+        val empty = before.copy(entries = emptyList())
+        val row = DiaryEntry("Renamed", "Brand 2026, 1\u00a0234,50 г, portion", "1\u202f200,5 (30%) ккал")
+        assertTrue(DiaryVerification.addedExactly(empty, empty.copy(entries = listOf(row)), "Approved: 1 234.50 g\n1 200,0 ккал; Б 0"))
+    }
+    @Test fun duplicateNumbersWithDifferentNamesStillCountOneNewEntry() {
+        val prior = before.copy(entries = listOf(banana.copy(name = "Earlier")))
+        assertTrue(DiaryVerification.addedExactly(prior, prior.copy(entries = listOf(banana.copy(name = "Renamed earlier"), banana.copy(name = "New"))), preview))
+    }
+    @Test fun invalidOrAmbiguousNumbersAreNotGuessed() {
+        for (portion in listOf("brand only", "1 g / 2 g", "-1 g", "1 grams"))
+            assertFalse(verify(listOf(old, banana.copy(portion = portion))))
+        for (kcal in listOf("unknown", "1 20", "1 kcal extra"))
+            assertFalse(verify(listOf(old, banana.copy(calories = kcal))))
+    }
+    @Test fun savedMealSubtractsRenamedRowsAndReadsNumericPortions() {
+        val draft = SavedMealDraft("Saved", listOf(SavedIngredient("Banana", "1")), "1", "0", "0", "0")
+        val after = before.copy(entries = listOf(old.copy(name = "Renamed", portion = "Brand, 200,0 г", calories = "300 ккал"), banana.copy(name = "Renamed ingredient", portion = "Brand, 1,0 г", calories = "1 (0%) ккал")))
+        assertTrue(draft.verified(before, after))
+        assertFalse(draft.verified(before, after.copy(entries = after.entries + banana)))
     }
 }

@@ -109,7 +109,7 @@ class CustomMealEngineTest {
         val result = engine.log(plan())
         assertEquals("uncertain", result.getString("status"))
         assertEquals(1, screen.creations); assertEquals(1, screen.saves)
-        assertTrue(result.getString("message").contains("Возможно записано, проверь дневник"))
+        assertTrue(result.getString("message").contains("Ожидаемая позиция не сопоставлена"))
         assertTrue(result.getString("message").contains("прочитан не полностью"))
         assertEquals("", store.get("write_intent"))
     }
@@ -123,7 +123,7 @@ class CustomMealEngineTest {
         }
         val result = CustomMealEngine(store, failing) {}.log(plan())
         assertEquals("uncertain", result.getString("status"))
-        assertEquals(3, reads)
+        assertEquals(6, reads)
         assertEquals(1, screen.creations)
         assertEquals(1, screen.saves)
         assertEquals("", store.get("write_intent"))
@@ -138,7 +138,7 @@ class CustomMealEngineTest {
         }
         val result = CustomMealEngine(store, failing) {}.log(plan())
         assertEquals("uncertain", result.getString("status"))
-        assertEquals(1, reads)
+        assertEquals(4, reads)
         assertEquals(1, screen.saves)
         assertEquals("", store.get("write_intent"))
     }
@@ -162,7 +162,7 @@ class CustomMealEngineTest {
         val first = engine.log(plan())
         assertEquals("uncertain", first.getString("status"))
         assertEquals(0, first.getJSONArray("receipts").length())
-        assertTrue(first.getString("message").contains("Возможно записано, проверь дневник"))
+        assertTrue(first.getString("message").contains("Ожидаемая позиция не сопоставлена"))
         assertEquals("", store.get("write_intent"))
         screen.uncertain = false
         // A different request is not blocked; the first one was saved exactly once and never replayed by itself.
@@ -248,5 +248,41 @@ class CustomMealEngineTest {
         assertEquals("complete", engine.reconcile().getString("status"))
         assertEquals(0, screen.creations); assertEquals(1, screen.saves)
         assertEquals("", store.get("write_intent"))
+    }
+
+    @Test fun failedVerificationReportsObservedRowsAndBoundedEvidenceWithoutReplay() {
+        var payload: JSONObject? = null
+        var captures = 0
+        val observing = object : CustomMealScreen by screen {
+            override fun snapshot(meal: String): DiarySnapshot = screen.snapshot(meal).let {
+                if (screen.saves > 0) it.copy(entries = List(25) { DiaryEntry("Observed" + "x".repeat(100), "Brand, 300 g" + "x".repeat(100), "500") }) else it
+            }
+        }
+        val result = CustomMealEngine(store, observing, evidence = { _, error ->
+            captures++
+            payload = (error as DiaryVerificationFailure).diary
+        }, pause = {}).log(plan())
+        val message = result.getString("message")
+        assertTrue(message.contains("Завтрак"))
+        assertTrue(message.contains("Observed"))
+        assertTrue(message.contains("300 g"))
+        assertTrue(message.contains("500 ккал"))
+        assertTrue(message.contains("Own food: 200 g"))
+        assertFalse(message.lowercase().contains("проверь дневник"))
+        assertTrue(message.length < 2000)
+        assertEquals(1, captures)
+        val diary = requireNotNull(payload)
+        assertEquals(0, diary.getJSONObject("before").getJSONArray("entries").length())
+        assertEquals(20, diary.getJSONObject("after").getJSONArray("entries").length())
+        assertTrue(diary.getJSONObject("after").getBoolean("truncated"))
+        assertEquals(60, diary.getJSONObject("after").objects("entries")[0].getString("name").length)
+        assertEquals(1, screen.saves)
+    }
+    @Test fun evidenceFailureDoesNotChangeUncertainResultOrReplaySave() {
+        screen.uncertain = true
+        val result = CustomMealEngine(store, screen, evidence = { _, _ -> error("offline") }, pause = {}).log(plan())
+        assertEquals("uncertain", result.getString("status"))
+        assertTrue(result.getString("message").contains("строк не прочитано"))
+        assertEquals(1, screen.saves)
     }
 }

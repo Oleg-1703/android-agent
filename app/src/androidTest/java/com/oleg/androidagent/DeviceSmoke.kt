@@ -531,6 +531,7 @@ class DeviceSmoke : Instrumentation() {
                         val receipt = CustomMealEngine(store, screen, cleanupPrewrite = !request.optBoolean("_inspect_failure"), evidence = { tree, error ->
                             failureEvidence = JSONObject().put("job", request.getString("_execution_id")).put("stage", screen.searchState.substringBefore(' ').take(64))
                                 .put("error", (error.message ?: error.javaClass.simpleName).take(700)).put("screen", tree)
+                            if (error is DiaryVerificationFailure) failureEvidence?.put("diary", error.diary)
                         }).log(request)
                         receipt.put("execution_id", request.getString("_execution_id"))
                         failureEvidence?.let { receipt.put("evidence", it) }

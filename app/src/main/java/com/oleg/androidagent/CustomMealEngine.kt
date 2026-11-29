@@ -56,13 +56,15 @@ class CustomMealEngine(private val store: StateStore, private val ui: CustomMeal
         require(before.complete && before.date == LocalDate.now().toString())
         val preview = journal.getString("preview")
         var verified = false
+        var observed: DiarySnapshot? = null
         for (attempt in 0 until 3) {
             if (attempt > 0) pause()
             val after = try { ui.snapshot(before.meal) } catch (_: IllegalArgumentException) { null }
+            if (after != null) observed = after
             if (after != null && if (journal.has("saved_recipe")) SavedMealDraft.parse(journal.getJSONObject("saved_recipe")).verified(before, after)
                 else DiaryVerification.addedExactly(before, after, preview, journal.optString("diary_name").takeIf { it.isNotBlank() })) { verified = true; break }
         }
-        require(verified) { "Не удалось подтвердить ровно одну запись. Повтор сохранения запрещён." }
+        if (!verified) throw DiaryVerificationFailure(before, observed, preview).also { capture(it) }
         val item = journal.getJSONObject("item")
         store.put("write_intent", "")
         val receipts = org.json.JSONArray().put(JSONObject().put("preview", preview).put("source", item.optString("source", "user")))
@@ -80,19 +82,25 @@ class CustomMealEngine(private val store: StateStore, private val ui: CustomMeal
         store.put("write_intent", journal.put("preview", preview).toString())
         ui.save(preview, ui.screenStamp(), journal.getString("context"), ::markDiarySave)
         var verified = false
+        var observed: DiarySnapshot? = null
         for (attempt in 0 until 3) {
             if (attempt > 0) pause()
             val after = try { ui.snapshot(before.meal) } catch (_: IllegalArgumentException) { null }
+            if (after != null) observed = after
             if (after != null && DiaryVerification.addedExactly(before, after, preview)) { verified = true; break }
         }
-        require(verified) { "Запись выполнена один раз. Проверь дневник; автоматического повтора нет." }
+        if (!verified) throw DiaryVerificationFailure(before, observed, preview).also { capture(it) }
         store.put("write_intent", "")
         val receipts = org.json.JSONArray().put(JSONObject().put("preview", preview).put("source", item.optString("source", "user")))
         store.put("custom_receipts", receipts.toString())
         return JSONObject().put("status", "complete").put("receipts", receipts)
     }
     private fun capture(error: Exception) {
-        try { ui.failureEvidence()?.let { evidence(it, error) } } catch (_: Exception) { }
+        try {
+            val screen = (try { ui.failureEvidence() } catch (_: Exception) { null }) ?: if (error is DiaryVerificationFailure)
+                AgentLook.screen(1, 1, emptySequence()).put("truncated", true) else null
+            screen?.let { evidence(it, error) }
+        } catch (_: Exception) { }
     }
     fun log(plan: JSONObject): JSONObject = try { logItems(plan) } catch (error: Exception) {
         capture(error)
@@ -147,11 +155,12 @@ class CustomMealEngine(private val store: StateStore, private val ui: CustomMeal
             ui.renewExecutionScreen()
             progress("ИИ разобрал запрос. Открываю FatSecret и читаю дневник перед записью.")
             // An unreadable diary does not stop the write (a duplicate is cheap); it only makes verification impossible.
-            val before = try { Telemetry.stage(req, "before_snapshot") { beforeSnapshot(plan.getString("meal")) }.takeIf { it.complete } } catch (error: IllegalArgumentException) { null }
-                ?: DiarySnapshot(LocalDate.now().toString(), plan.getString("meal"), emptyList(), false).also {
-                    val note = "Дневник перед записью прочитан не полностью, поэтому записанное нельзя сверить автоматически."
-                    if (note !in notes) notes.add(note)
-                }
+            val before = try { Telemetry.stage(req, "before_snapshot") { beforeSnapshot(plan.getString("meal")) } } catch (error: IllegalArgumentException) { null }
+                ?: DiarySnapshot(LocalDate.now().toString(), plan.getString("meal"), emptyList(), false)
+            if (!before.complete) {
+                val note = "Дневник перед записью прочитан не полностью, поэтому записанное нельзя сверить автоматически."
+                if (note !in notes) notes.add(note)
+            }
             store.put("write_intent", JSONObject().put("mode", "custom").put("execution_id", plan.optString("_execution_id")).put("attempt", plan.optInt("_attempt")).put("card_index", index).put("item", item).put("before", before.json()).toString())
             val saved = item.optString("source") == "saved"
             val existing = item.optString("source") in setOf("existing", "saved")
@@ -177,9 +186,11 @@ class CustomMealEngine(private val store: StateStore, private val ui: CustomMeal
             }
             progress("Сохранение отправлено. Проверяю запись в дневнике; повторно сохранять не буду.")
             var verified = false
-            if (before.complete) for (attempt in 0 until 3) {
+            var observed: DiarySnapshot? = null
+            for (attempt in 0 until 3) {
                 if (attempt > 0) pause()
                 val after = try { ui.snapshot(plan.getString("meal")) } catch (error: Exception) { if (error is InterruptedException) throw error; capture(error); null }
+                if (after != null) observed = after
                 if (after != null && (savedDraft?.verified(before, after) ?: DiaryVerification.addedExactly(before, after, preview, diaryName))) { verified = true; break }
             }
             Telemetry.log("stage", req, verified, flags = mapOf("stage" to "verify", "diary_complete" to before.complete))
@@ -190,7 +201,9 @@ class CustomMealEngine(private val store: StateStore, private val ui: CustomMeal
                 store.put("last_result", preview)
             } else {
                 // Save was pressed exactly once. Unreadable or unmatched diary = uncertain, never a failure and never a lock.
-                unverified.add(preview.substringBefore('\n'))
+                val failure = DiaryVerificationFailure(before, observed, preview)
+                capture(failure)
+                unverified.add(requireNotNull(failure.message))
                 store.put("custom_unverified", "1") // a later pre-commit failure must not look like "nothing was written"
                 store.put("last_result", "Возможно записано (дневник не сверен): " + preview.substringBefore('\n'))
             }
@@ -199,7 +212,7 @@ class CustomMealEngine(private val store: StateStore, private val ui: CustomMeal
             store.put("write_intent", "")
         }
         if (unverified.isNotEmpty()) return JSONObject().put("status", "uncertain").put("receipts", receipts)
-            .put("message", "Возможно записано, проверь дневник FatSecret: " + unverified.joinToString("; ") + ". Дневник не удалось сверить; повторно не записываю. Новые запросы не заблокированы." +
+            .put("message", "Возможно записано. " + unverified.joinToString("\n") +
                 notes.joinToString("") { "\n$it" })
         val allNotes = (listOf(plan.optString("notes"), WholeMeal.composition(plan)) + notes).filter { it.isNotBlank() }.joinToString("\n")
         return JSONObject().put("status", "complete").put("receipts", receipts).put("notes", allNotes)

@@ -47,18 +47,16 @@ data class SavedMealDraft(val name: String, val entries: List<SavedIngredient>, 
         .put("entries", org.json.JSONArray(entries.map { JSONObject().put("name", it.name).put("grams", it.grams).put("portion", it.portion) }))
     fun verified(before: DiarySnapshot, after: DiarySnapshot): Boolean {
         if (!before.complete || !after.complete || before.date != after.date || before.meal != after.meal) return false
-        val remaining = after.entries.toMutableList()
-        for (entry in before.entries) if (!remaining.remove(entry)) return false
+        val remaining = DiaryVerification.added(before, after)?.toMutableList() ?: return false
         if (remaining.size != entries.size) return false
-        val total = remaining.sumOf { it.calories.toBigDecimalOrNull() ?: return false }
+        val total = remaining.sumOf { DiaryVerification.calories(it.calories) ?: return false }
         if ((total - calories.toBigDecimal()).abs() > BigDecimal.ONE) return false
         for (expected in entries) {
             val index = remaining.indexOfFirst { row ->
                 val nativePortion = expected.portion.substringBefore(',').trim().lowercase().replace(Regex("[\\s\\p{Zs}]+"), " ")
                 val shownPortion = row.portion.trim().lowercase().replace(Regex("[\\s\\p{Zs}]+"), " ")
-                FoodSearch.words(row.name) == FoodSearch.words(expected.name) && ((nativePortion.isNotBlank() && shownPortion == nativePortion) || runCatching {
-                    FoodSearch.grams(JSONObject(), row.portion).toBigDecimal().compareTo(expected.grams.toBigDecimal()) == 0
-                }.getOrDefault(false))
+                DiaryVerification.grams(row.portion)?.compareTo(expected.grams.toBigDecimal()) == 0 ||
+                    (FoodSearch.words(row.name) == FoodSearch.words(expected.name) && nativePortion.isNotBlank() && shownPortion == nativePortion)
             }
             if (index < 0) return false
             remaining.removeAt(index)
