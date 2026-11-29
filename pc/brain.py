@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from food_library import FoodLibrary, library_lines, normalize as normalize_reply
 from meal_jobs import MealJobs, Emulator, validate_plan
 from meal_thread import MealThreads
-from nutrition import enrich, table, table_rows
+from nutrition import enrich, table, table_rows, fiber_table
 import telemetry
 import agent_look
 import agent_evidence
@@ -37,6 +37,7 @@ SCHEMA = {
                 "grams_source": {"type": "string", "enum": ["stated", "estimate"]},
                 "source": {"type": "string", "enum": ["user", "label", "estimate", "barcode", "existing", "saved", "library"]},
                 "reusable": {"type": "boolean"},
+                "fiber_estimated": {"type": "boolean"},
                 "separate": {"type": "boolean"},
                 "search_queries": {"type": "array", "maxItems": 5, "items": {"type": "string", "minLength": 2, "maxLength": 150}},
                 "count": {"type": "string", "pattern": "^[0-9]+(?:\\.[0-9]+)?$"},
@@ -45,7 +46,7 @@ SCHEMA = {
                 "barcode": {"type": "string", "pattern": "^[0-9]{8,14}$"},
                 "nutrition": {"type": "object", "additionalProperties": False,
                     "properties": {key: {"type": "string", "pattern": "^[0-9]+(?:\\.[0-9]+)?$"}
-                                   for key in ("basis_grams", "calories", "protein", "fat", "carbs")},
+                                   for key in ("basis_grams", "calories", "protein", "fat", "carbs", "fiber")},
                     "required": ["basis_grams", "calories", "protein", "fat", "carbs"]}},
             "required": ["query"],
         }},
@@ -120,6 +121,7 @@ LIBRARY_ACTION = {
     "type": "object", "additionalProperties": False,
     "properties": {
         "action": {"type": "string", "enum": ["save", "delete"]},
+        "fiber_estimated": {"type": "boolean"},
         "name": {"type": "string", "minLength": 2, "maxLength": 150},
         "aliases": {"type": "array", "maxItems": 5, "items": {"type": "string", "minLength": 2, "maxLength": 150}},
         "nutrition": SCHEMA["properties"]["items"]["items"]["properties"]["nutrition"],
@@ -196,6 +198,17 @@ report a bug and ask to retry a meal. The program forwards his exact words and a
 you cannot pass it on, never promise a fix or a date. This rule also applies to these non-food requests.
 """
 
+FIBER_RULES = """
+Fiber is supported independently of FatSecret fields. For every item with nutrition, always include fiber
+as a decimal STRING per the SAME basis_grams: copy label/user fiber, otherwise estimate it (0 for foods
+without fiber) and set fiber_estimated=true on that item. Never say fiber cannot be counted because the
+diary has no field. Preserve supplied fiber and its basis; 0 <= fiber <= basis_grams. Do not add fiber to
+calorie or macro plausibility math. Preserve fiber_estimated in corrections and library save actions
+when fiber was estimated. Catalog/barcode/library routes still omit model nutrition.
+"""
+SYSTEM += FIBER_RULES
+THREAD_SYSTEM += FIBER_RULES
+
 CONFIRM_WORDS = {"ок", "окей", "ok", "okay", "да", "записать", "записывай", "запиши", "верно", "подтверждаю",
                  "всё верно", "все верно"}
 CLOSED_HOURS = 6
@@ -224,6 +237,7 @@ def reuse_web_facts(plan, draft):
         old = known.get(normalize_reply(item.get("query", "")))
         if old and item.get("source") == "estimate" and not item.get("barcode"):
             item["source"], item["nutrition"] = "web", json.loads(json.dumps(old["nutrition"]))
+            item["fiber_estimated"] = old.get("fiber_estimated", False)
             if old.get("source_url"):
                 item["source_url"] = old["source_url"]
 
@@ -707,7 +721,7 @@ nutrition or quantities; the executor reads them from the selected card.'''
             name = str(action.get("name", ""))[:150]
             try:
                 if action.get("action") == "save":
-                    entry, created = self.library.save({key: action.get(key) for key in ("name", "aliases", "nutrition", "default_grams", "note")})
+                    entry, created = self.library.save({key: action.get(key) for key in ("name", "aliases", "nutrition", "default_grams", "note", "fiber_estimated")})
                     acks.append(f"{'Сохранил' if created else 'Обновил'} в библиотеке: {entry['name']}.")
                     tele("library_save", ok=True, flags={"created": bool(created), "by": "model"})
                 elif action.get("action") == "delete":
@@ -728,7 +742,7 @@ nutrition or quantities; the executor reads them from the selected card.'''
                 return f"В библиотеке нет «{str(item.get('query'))[:100]}». Пришли состав (КБЖУ на 100 г или на порцию) или напиши, что это за еда."
             for key in ("search_queries", "count", "unit", "intent", "barcode", "reusable"):
                 item.pop(key, None)
-            item.update(query=entry["name"], nutrition=json.loads(json.dumps(entry["nutrition"])), separate=True)
+            item.update(fiber_estimated=entry.get("fiber_estimated", False), query=entry["name"], nutrition=json.loads(json.dumps(entry["nutrition"])), separate=True)
             if not item.get("grams"):
                 if not entry.get("default_grams"):
                     return f"Сколько граммов «{entry['name']}» ты съел? Для него нет веса по умолчанию."
@@ -764,7 +778,7 @@ nutrition or quantities; the executor reads them from the selected card.'''
         rich = "rich_table" in (payload.get("capabilities") or [])
         if rich:
             plan["table"] = table_rows(plan)
-            plan["notes"] = plan["notes"].strip()
+            plan["notes"] = (fiber_table(plan) + "\n\n" + plan["notes"]).strip()
         else:
             plan["notes"] = (table(plan) + "\n\n" + plan["notes"]).strip()
         duplicate = duplicate_of(plan, closed, now)
@@ -794,7 +808,8 @@ nutrition or quantities; the executor reads them from the selected card.'''
             try:
                 known = self.library.find(item["query"]) or {}  # an update keeps aliases, default grams and note
                 self.library.save({**{k: known[k] for k in ("aliases", "default_grams", "note") if k in known},
-                                   "name": known.get("name", item["query"]), "nutrition": item["nutrition"]})
+                                   "name": known.get("name", item["query"]), "nutrition": item["nutrition"],
+                                   "fiber_estimated": item.get("fiber_estimated", False)})
                 tele("library_save", ok=True, flags={"created": not known, "by": "reusable"})
             except ValueError as error:
                 tele("library_save", ok=False, err_class="invalid_entry")

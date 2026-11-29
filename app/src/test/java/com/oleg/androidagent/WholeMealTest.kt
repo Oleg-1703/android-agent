@@ -10,6 +10,22 @@ class WholeMealTest {
         JSONObject().put("query", name).put("grams", grams).put("source", source).put("nutrition",
             JSONObject().put("basis_grams", basis).put("calories", calories).put("protein", "10").put("fat", "5").put("carbs", "20"))
     private fun plan(vararg items: JSONObject) = JSONObject().put("meal", "lunch").put("items", JSONArray(items.toList()))
+    @Test fun optionalFiberPassesInstalledPhoneValidationAndCombination() {
+        val first = food("Sandwich", "200", "100", "209")
+        first.getJSONObject("nutrition").put("fiber", "4.1")
+        val second = food("Salad", "150", "150", "120")
+        val request = plan(first, second).put("date", "2026-11-29")
+        val original = request.toString()
+        Meals.validate(request)
+        MealNutrition.validate(first)
+        assertSame(first, WholeMeal.items(plan(first)).single())
+        val result = WholeMeal.items(request).single()
+        MealNutrition.validate(result)
+        assertEquals("538", result.getJSONObject("nutrition").getString("calories"))
+        assertEquals(original, request.toString())
+        assertEquals("4.1", first.getJSONObject("nutrition").getString("fiber"))
+        assertFalse(result.getJSONObject("nutrition").has("fiber")) // FatSecret writes only KBZhU.
+    }
     @Test fun consumedTotalsUseEachStatedBasisOnce() {
         val request = plan(food("Sandwich", "200", "100", "209"), food("Salad", "150", "150", "120"))
         val original = request.toString()

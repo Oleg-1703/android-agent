@@ -87,12 +87,12 @@ class TableRows(unittest.TestCase):
                     {"query": "Ролл", "source": "existing", "count": "1", "unit": "pieces"})
         data = table_rows(meal)
         self.assertEqual(data["rows"][0], {"name": "Котлеты", "grams": "335", "kcal": 670, "protein": 50.2, "fat": 33.5,
-                                           "carbs": 33.5, "estimate": False, "catalog": False})
+                                           "carbs": 33.5, "estimate": False, "catalog": False, "fiber": "?", "fiber_estimated": False})
         self.assertTrue(data["rows"][1]["estimate"])
         self.assertEqual(data["rows"][2], {"name": "Ролл", "grams": None, "kcal": None, "protein": None, "fat": None,
-                                           "carbs": None, "estimate": False, "catalog": True})
+                                           "carbs": None, "estimate": False, "catalog": True, "fiber": "?", "fiber_estimated": False})
         self.assertEqual(data["skipped_catalog"], 1)
-        self.assertEqual(data["total"], {"grams": "361", "kcal": 797, "protein": 52.6, "fat": 39.7, "carbs": 49.1})
+        self.assertEqual(data["total"], {"fiber": "?", "grams": "361", "kcal": 797, "protein": 52.6, "fat": 39.7, "carbs": 49.1})
         self.assertIn("Итого 361 г: 797 ккал, Б 52.6 / Ж 39.7 / У 49.1", table(meal))
         json.dumps(data)
 

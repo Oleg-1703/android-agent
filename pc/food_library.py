@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 import json
 from pathlib import Path
+import re
 import sqlite3
 import threading
 
@@ -49,8 +50,21 @@ def clean_entry(entry):
             raise ValueError("bad basis")
     except (KeyError, TypeError, ValueError):
         raise ValueError("Нет корректных КБЖУ для библиотеки.") from None
+    if "fiber" in nutrition:
+        try:
+            if not isinstance(nutrition["fiber"], str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", nutrition["fiber"]):
+                raise ValueError("bad fiber")
+            _number(nutrition["fiber"], Decimal(0), values["basis_grams"])
+        except ValueError:
+            raise ValueError("Некорректная клетчатка для библиотеки.") from None
     out = {"name": name.strip(), "aliases": [a.strip() for a in aliases if normalize(a) != normalize(name)],
            "nutrition": {key: str(nutrition[key]) for key in FIELDS}}
+    if "fiber" in nutrition:
+        out["nutrition"]["fiber"] = nutrition["fiber"]
+    if entry.get("fiber_estimated") is not None:
+        if not isinstance(entry["fiber_estimated"], bool):
+            raise ValueError("Некорректная отметка оценки клетчатки.")
+        out["fiber_estimated"] = entry["fiber_estimated"]
     if entry.get("default_grams") not in (None, ""):
         try:
             _number(entry["default_grams"], Decimal("0.01"), Decimal(5000))
@@ -131,5 +145,6 @@ def library_lines(entries):
         n = entry["nutrition"]
         names = entry["name"] + (" (" + ", ".join(entry["aliases"]) + ")" if entry.get("aliases") else "")
         lines.append(f"- {names} | на {n['basis_grams']} г: {n['calories']} ккал, Б {n['protein']} / Ж {n['fat']} / У {n['carbs']}"
-                     f" | вес по умолчанию: {entry.get('default_grams') or '-'} | {entry.get('note') or '-'}")
+                     + (f" / Кл {'≈' if entry.get('fiber_estimated') else ''}{n['fiber']}" if 'fiber' in n else "")
+                     + f" | вес по умолчанию: {entry.get('default_grams') or '-'} | {entry.get('note') or '-'}")
     return lines

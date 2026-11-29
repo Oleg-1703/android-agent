@@ -58,6 +58,12 @@ def validate_plan(plan):
             values = {key: Decimal(n[key]) for key in ("basis_grams", "calories", "protein", "fat", "carbs")}
             if not grams.is_finite() or not 0 < grams <= 5000 or not 0 < values["basis_grams"] <= 5000:
                 raise ValueError()
+            if "fiber" in n:
+                fiber = Decimal(n["fiber"]) if isinstance(n["fiber"], str) and re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", n["fiber"]) else None
+                if fiber is None or not fiber.is_finite() or not 0 <= fiber <= values["basis_grams"]:
+                    raise ValueError()
+            if "fiber_estimated" in item and not isinstance(item["fiber_estimated"], bool):
+                raise ValueError()
             if any(not x.is_finite() or not 0 <= x <= 10000 for x in values.values()):
                 raise ValueError()
         except (KeyError, TypeError, InvalidOperation, ValueError):
