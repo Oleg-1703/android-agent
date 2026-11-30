@@ -6,6 +6,7 @@ import sqlite3
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 import telemetry
@@ -77,7 +78,8 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(stats["a11y"]["total_minutes"], 120)
         self.assertEqual([g["minutes"] for g in stats["pc_unreachable"]["watchdog_gaps"]], [594])  # ticks at 29.9 h and 20 h ago
         self.assertEqual(len(stats["pc_unreachable"]["watchdog_gaps"]), 1)
-        self.assertEqual(stats["final_state"].get("complete", 0) + stats["final_state"].get("failed", 0) + stats["final_state"].get("uncertain", 0), stats["requests"]["total"])
+        self.assertEqual(stats["meal_outcomes"], {"complete": 7, "uncertain": 1, "failed": 1})
+        self.assertEqual(stats["conversation_turns"], {"reply": 0, "draft": 1})
         self.assertIn("BrandNew", stats["new_err_classes"])
         self.assertNotIn("OldKnown", stats["new_err_classes"])
         self.assertEqual(stats["corrections"]["meals"], 5)
@@ -91,7 +93,7 @@ class ReportTest(unittest.TestCase):
         text = wr.run_weekly(self.ws, NOW, True, send=forbidden, model=forbidden)
         self.assertIn("Недельный отчёт", text)
         self.assertIn("Чтение дневника на телефоне: 4 из 5", text)
-        self.assertIn("Творог 5% (5)", text)
+        self.assertIn("Еда >= 3 раз, которой нет в библиотеке: Творог 5% (5)", text)
         self.assertIn("модель не вызывалась", text)
         self.assertNotIn("SECRET TEXT", text)
         self.assertFalse((self.ws / "reports").exists())
@@ -105,6 +107,10 @@ class ReportTest(unittest.TestCase):
         self.assertIn("Исправить шаг scan2 [checked]", text)
         self.assertEqual(sent, [text])
         self.assertNotIn("SECRET TEXT", seen[0])
+        self.assertIn("Творог", seen[0])
+        self.assertNotIn("final_state", seen[0])
+        self.assertIn("conversation_turns", seen[0])
+        self.assertIn("Долю успеха по всем обращениям считать нельзя", seen[0])
         [report] = (self.ws / "reports").glob("*.md")
         self.assertEqual(report.name, time.strftime("%Y-%m-%d", time.localtime(NOW)) + ".md")
 
@@ -150,6 +156,64 @@ class ReportTest(unittest.TestCase):
     def test_empty_workspace_does_not_crash(self):
         empty = Path(tempfile.mkdtemp())
         self.assertIn("Статистика за 7 дн.", wr.run_weekly(empty, NOW, True))
+
+    def test_job_results_separate_conversations_errors_and_unknown(self):
+        rows = [
+            ("chat", "failed", {"reply": True, "message": "PRIVATE FOOD"}),
+            ("draft", "failed", {"reply": True, "confirm": True}),
+            ("stopped", "failed", {"stage": "before_commit"}),
+            ("partial", "failed", {"receipts": [{"preview": "PRIVATE FOOD"}]}),
+            ("legacy", "failed", {"message": "PRIVATE FOOD"}),
+            ("broken", "failed", "not json"),
+            ("done", "complete", {}),
+            ("maybe", "uncertain", {}),
+            ("waiting", "prepared", {}),
+        ]
+        with contextlib.closing(sqlite3.connect(self.ws / "meal-jobs.sqlite")) as db, db:
+            db.execute("DELETE FROM jobs")
+            for key, state, result in rows:
+                db.execute("INSERT INTO jobs VALUES (?,?,?,?)", (key, "f", state,
+                           result if isinstance(result, str) else json.dumps(result)))
+        events = [ev("request_received", 1, req=telemetry.request_hash(key)) for key, _, _ in rows]
+        events += [events[0], ev("request_duplicate", 1, req=telemetry.request_hash("done")),
+                   ev("request_outcome", 1, req=telemetry.request_hash("error"), ok=False,
+                      err_class="plan_invalid", flags={"outcome": "failed"})]
+        states = wr.job_states(self.ws / "meal-jobs.sqlite")
+        stats = wr.compute_stats(events, NOW, 7, states, [], lambda _: False)
+        self.assertEqual(stats["meal_outcomes"], {"complete": 1, "uncertain": 1, "failed": 3})
+        self.assertEqual(stats["conversation_turns"], {"reply": 1, "draft": 1})
+        self.assertEqual(stats["pending_or_unclassified"], {"unclassified": 2, "prepared": 1})
+        self.assertNotIn("PRIVATE FOOD", json.dumps(stats))
+        self.assertNotIn("PRIVATE FOOD", json.dumps(states))
+
+    def test_final_receipt_overrides_prepared_and_retried_receipts_count_once(self):
+        events = [ev("request_received", 2, req="aa"),
+                  ev("request_outcome", 1, req="aa", flags={"outcome": "prepared"}),
+                  ev("phone_receipt", 0.5, req="aa", flags={"receipt": "complete"}),
+                  ev("phone_receipt", 0.4, req="aa", flags={"receipt": "complete"})]
+        stats = wr.compute_stats(events, NOW, 7, {"aa": "complete"}, [], lambda _: False)
+        self.assertEqual(stats["meal_outcomes"], {"complete": 1, "uncertain": 0, "failed": 0})
+
+    def test_phone_version_and_explicit_fix_filter_keep_unknown_and_recurrences(self):
+        events = [ev("stage", 5, src="phone", ok=False, err_class="FixedError", flags={"stage": "scan"}),
+                  ev("app_start", 4, src="phone", n={"version_code": 29}, flags={"version": "0.9.17"}),
+                  ev("stage", 3, src="phone", ok=False, err_class="FixedError", flags={"stage": "scan"}),
+                  ev("app_start", 2, src="phone", n={"version_code": 30}, flags={"version": "0.9.18"}),
+                  ev("stage", 1, src="phone", ok=False, err_class="OtherError", flags={"stage": "scan"})]
+        with patch.dict(wr.FIXED_PHONE_ERRORS, {"FixedError": 30}):
+            stats = wr.compute_stats(list(reversed(events)), NOW, 7, {}, [], lambda _: False)
+            self.assertEqual(stats["fixed_phone_error_events_excluded"], 1)
+            self.assertEqual(sum(f["n"] for f in stats["failures"]), 2)
+            self.assertIn("FixedError", stats["new_err_classes"])  # unknown version remains
+            text = wr.render_stats(stats)
+            self.assertIn("0.9.18", text)
+            self.assertIn("unknown", text)
+            events.append(ev("stage", 0.5, src="phone", ok=False, err_class="FixedError", flags={"stage": "scan"}))
+            stats = wr.compute_stats(events, NOW, 7, {}, [], lambda _: False)
+            self.assertEqual(sum(f["n"] for f in stats["failures"]), 3)
+            # No observed upgrade: an old error cannot be declared fixed.
+            stats = wr.compute_stats(events[:3], NOW, 7, {}, [], lambda _: False)
+            self.assertEqual(stats["fixed_phone_error_events_excluded"], 0)
 
     def test_cli_dry_run_prints(self):
         out = io.StringIO()
