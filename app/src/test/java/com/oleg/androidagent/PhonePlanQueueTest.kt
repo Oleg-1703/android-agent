@@ -67,9 +67,15 @@ class PhonePlanQueueTest {
     }
     @Test fun expiredPlanIsDrainedEvenWhilePhoneIsLocked() {
         val queue = PhonePlanQueue(Store(), "scope")
-        queue.add("a".repeat(64), prepared().also { it.getJSONObject("plan").put("date", LocalDate.now().minusDays(1).toString()) })
+        queue.add("a".repeat(64), prepared().also { it.getJSONObject("plan").put("date", LocalDate.now().minusDays(MealDates.DAYS_BACK + 1).toString()) })
         assertEquals(1, queue.drain({ false }) { _, _ -> JSONObject().put("status", "failed") }.size)
         assertFalse(queue.pending())
+    }
+    @Test fun aPastDayPlanInsideTheWindowWaitsForTheScreen() {
+        val queue = PhonePlanQueue(Store(), "scope")
+        queue.add("a".repeat(64), prepared().also { it.getJSONObject("plan").put("date", LocalDate.now().minusDays(MealDates.DAYS_BACK).toString()) })
+        assertTrue(queue.drain({ false }) { _, _ -> error("The screen is not ready") }.isEmpty())
+        assertTrue(queue.pending())
     }
     @Test fun uncertainResultDoesNotStopTheRestOfTheQueue() {
         val queue = PhonePlanQueue(Store(), "scope")

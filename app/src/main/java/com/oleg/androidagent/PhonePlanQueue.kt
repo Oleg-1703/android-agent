@@ -24,7 +24,8 @@ class PhonePlanQueue(private val store: StateStore, private val scope: String) {
         val results = mutableListOf<JSONObject>()
         while (true) {
             val row = rows().firstOrNull() ?: break
-            if (!ready() && row.getJSONObject("prepared").getJSONObject("plan").getString("date") == java.time.LocalDate.now().toString()) break
+            // A plan whose day left the window needs no screen: the runner only cancels it.
+            if (!ready() && MealDates.allowed(row.getJSONObject("prepared").getJSONObject("plan").getString("date"))) break
             val id = row.getString("id")
             val result = run(id, row.getJSONObject("prepared"))
             if (result.optString("status") == "claiming") {

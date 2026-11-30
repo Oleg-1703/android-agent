@@ -819,6 +819,11 @@ class DeviceSmoke : Instrumentation() {
                 "restart-prepare" -> {
                     check(FoodNameCheck.reason("Сырники сладкие 3 шт со сметаной",
                         listOf("Сырники Сладкие 3 шт.со Сметаной")) == null)
+                    val day = java.time.LocalDate.of(2026, 11, 29)
+                    val ru = java.util.Locale.forLanguageTag("ru")
+                    check(FatUiDate.matchesCalendarRow(listOf("29 ноября", "воскресенье"), day, day.plusDays(1), ru))
+                    check(FatUiDate.matchesCalendarRow(listOf("29", "Sun"), day, day.plusDays(1), java.util.Locale.ENGLISH))
+                    check(FatUiDate.isMonth("Ноябрь 2026", day, ru) && FatUiDate.matchesHeader("Вчера", day, day.plusDays(1), ru))
                     check(FoodNameCheck.reason("Сырники", listOf("Омлет")) == "mismatch")
                     val config = JSONObject().put("chat_id", "1").put("bot_token", "1:" + "x".repeat(24))
                     SecretStore(targetContext).put("config", config.toString())

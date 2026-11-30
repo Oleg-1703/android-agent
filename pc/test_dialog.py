@@ -498,6 +498,103 @@ class ServerFlow(unittest.TestCase):
         self.assertEqual(second["status"], "failed")
         self.assertIn("[сайт www.mars.com]", second["message"])
 
+    def dated(self, date, *items):
+        answer = meal_answer(*(items or [grams_item("Снек", "40", "label", "stated")]))
+        answer["meal"]["date"] = date
+        return answer
+
+    def draft(self):
+        return self.server.threads.draft(self.server.threads.open_thread())
+
+    def test_old_phone_gets_a_refusal_naming_the_needed_version(self):
+        for capabilities in ([], ["rich_table"]):
+            self.server.threads.cancel()
+            self.answers.append(self.dated("2026-11-19"))
+            with self.assertRaisesRegex(ValueError, "0\\.9\\.19"):
+                self.send("вчерашний снек 40 г", capabilities=capabilities)
+            self.assertIsNone(self.draft())
+
+    def test_exact_past_day_meal_waits_for_ok_and_the_draft_says_the_date_first(self):
+        self.answers.append(self.dated("2026-11-19"))
+        result = self.send("вчерашний снек 40 г", capabilities=["past_dates"])
+        self.assertTrue(result["confirm"] and result["reply"])
+        self.assertTrue(result["message"].startswith("Дата: вчера, чт 19.11\n\n"), result["message"])
+        self.assertIn("Записать так", result["message"])
+        self.assertEqual(self.draft()["date"], "2026-11-19")
+        confirmed = self.send("ок", capabilities=["past_dates"])
+        self.assertEqual((confirmed["status"], confirmed["plan"]["date"]), ("prepared", "2026-11-19"))
+        self.assertEqual(len(self.calls), 1)
+
+    def test_rich_past_day_draft_carries_the_date_line(self):
+        capabilities = ["rich_table", "past_dates"]
+        self.answers.append(self.dated("2026-11-17"))
+        result = self.send("снек во вторник", capabilities=capabilities)
+        self.assertEqual(result["date_line"], "Дата: вт 17.11")
+        self.assertTrue(result["confirm"] and result["table"])
+        self.assertTrue(self.server.threads.turns(self.server.threads.open_thread())[1]["text"].startswith("Дата: вт 17.11"))
+        self.assertEqual(self.send("ок", capabilities=capabilities)["plan"]["date"], "2026-11-17")
+
+    def test_today_meal_has_no_date_line(self):
+        self.answers.append(self.estimates())
+        result = self.send("обед", capabilities=["rich_table", "past_dates"])
+        self.assertNotIn("date_line", result)
+        self.assertNotIn("dated", self.draft())
+
+    def test_window_is_seven_days_back_and_never_the_future(self):
+        capabilities = ["past_dates"]
+        self.answers.append(self.dated("2026-11-13"))
+        self.assertTrue(self.send("снек в прошлую пятницу", capabilities=capabilities)["confirm"])
+        for date in ("2026-11-12", "2026-11-21", "вчера", ""):
+            self.server.threads.cancel()
+            self.answers.append(self.dated(date))
+            with self.assertRaises(ValueError, msg=date):
+                self.send("снек", capabilities=capabilities)
+            self.assertIsNone(self.draft())
+
+    def test_today_draft_confirmed_after_midnight_is_shown_again_with_its_date(self):
+        capabilities = ["past_dates"]
+        self.answers.append(self.estimates())
+        self.send("обед", capabilities=capabilities)
+        again = self.send("ок", date="2026-11-21", capabilities=capabilities)
+        self.assertTrue(again["confirm"])
+        self.assertTrue(again["message"].startswith("Дата: вчера, пт 20.11"))
+        confirmed = self.send("ок", date="2026-11-21", capabilities=capabilities)
+        self.assertEqual((confirmed["status"], confirmed["plan"]["date"]), ("prepared", "2026-11-20"))
+        self.assertEqual(len(self.calls), 1)
+
+    def test_confirmed_draft_that_left_the_window_or_has_an_old_phone_is_refused(self):
+        for date, capabilities in (("2026-11-28", ["past_dates"]), ("2026-11-21", [])):
+            self.server.threads.cancel()
+            self.answers.append(self.estimates())
+            self.send("обед")
+            with self.assertRaises(ValueError):
+                self.send("ок", date=date, capabilities=capabilities)
+
+    def test_prompt_resolves_days_and_closed_meals_name_their_date(self):
+        self.answers.append(self.dated("2026-11-19"))
+        self.send("вчерашний снек", capabilities=["past_dates"])
+        self.send("ок", capabilities=["past_dates"])
+        self.answers.append(self.estimates())
+        self.send("обед")
+        prompt = self.calls[1]["prompt"]
+        self.assertIn("Сегодня 2026-11-20 (пятница)", prompt)
+        self.assertIn("чт 2026-11-19, ср 2026-11-18", prompt)
+        self.assertIn("пт 2026-11-13.", prompt)
+        self.assertIn("обед за 2026-11-19", prompt)
+        for system in (brain.SYSTEM, brain.THREAD_SYSTEM, brain.build_system(False)):
+            self.assertIn("Date rules.", system)
+
+    def test_catalog_food_stays_today_only_and_same_food_on_another_day_is_no_duplicate(self):
+        payload = {"date": "2026-11-20", "capabilities": ["past_dates"]}
+        for source in ("existing", "saved"):
+            with self.assertRaisesRegex(ValueError, "только за сегодня"):
+                brain.check_meal_date(plan({"query": "Ролл", "source": source}) | {"date": "2026-11-19"}, payload)
+            self.assertFalse(brain.check_meal_date(plan({"query": "Ролл", "source": source}), payload))
+        food = item("Снек", "40", "label")
+        row = {"closed": 1000, "meal": "lunch", "date": "2026-11-19", "state": "written", "items": [food]}
+        self.assertIsNone(brain.duplicate_of(plan(food), [row], 1100))
+        self.assertIs(brain.duplicate_of(plan(food) | {"date": "2026-11-19"}, [row], 1100), row)
+
     def test_corrected_plan_with_wrong_date_is_refused_and_recorded(self):
         answer = self.estimates()
         answer["meal"]["date"] = "2026-11-19"

@@ -21,7 +21,8 @@ class PhoneMealRunner(private val store: StateStore, private val remote: Remote,
     private fun cached(id: String): JSONObject? = store.get(key(id)).takeIf { it.isNotBlank() }?.let(::JSONObject)
     private val pendingKey = "unfinished_meal_$scope"
     fun pending(): JSONObject? = store.get(pendingKey).takeIf { it.isNotBlank() }?.let(::JSONObject)?.also {
-        if (it.getJSONObject("plan").optString("date") != java.time.LocalDate.now().toString()) {
+        // The remainder keeps its own day and expires only when that day leaves the window.
+        if (!MealDates.allowed(it.getJSONObject("plan").optString("date"))) {
             dropPending(); return null
         }
     }
@@ -38,11 +39,13 @@ class PhoneMealRunner(private val store: StateStore, private val remote: Remote,
         status(id)
     }
     fun requestResume() { pending()?.let { store.put(pendingKey, it.put("requested", true).toString()) } }
-    fun shouldResume() = pending()?.let { it.optBoolean("requested") || it.optInt("version") != version } ?: false
+    private fun canResume(pending: JSONObject) = pending.optBoolean("requested") ||
+        (pending.getJSONObject("plan").optString("date") == java.time.LocalDate.now().toString() && pending.optInt("version") != version)
+    fun shouldResume() = pending()?.let(::canResume) ?: false
     fun dropPending() { store.put("finish_msg", ""); store.put(pendingKey, "") }
     fun resume(manual: Boolean = false): JSONObject? {
         val pending = pending() ?: return null
-        if (!manual && !pending.optBoolean("requested") && pending.optInt("version") == version) return null
+        if (!manual && !canResume(pending)) return null
         pending.remove("requested")
         pending.put("version", version)
         store.put(pendingKey, pending.toString())
@@ -134,7 +137,7 @@ class PhoneMealRunner(private val store: StateStore, private val remote: Remote,
         }
         Meals.validate(plan)
         val local = cached(id) ?: JSONObject().put("state", "claiming").put("claim_token", java.util.UUID.randomUUID().toString())
-        val expired = plan.getString("date") != java.time.LocalDate.now().toString()
+        val expired = !MealDates.allowed(plan.getString("date"))
         val stopping = cancel || expired || local.optBoolean("cancel")
         if (stopping) local.put("cancel", true)
         store.put(key(id), local.toString())
@@ -206,7 +209,7 @@ class PhoneMealRunner(private val store: StateStore, private val remote: Remote,
                 plan.put("_unverified", unknown)
                 pending.put("excluded_mark", true)
             }
-            val resumable = remaining.length() > 0
+            val resumable = remaining.length() > 0 && error !is TodayOnlyRefusal
             val reason = error.message?.take(600).orEmpty()
             val result = JSONObject().put("status", if (pressed || unverified) "uncertain" else "failed")
                 .put("receipts", receipts).put("stage", if (pressed) "after_commit" else (error as? PreCommitFailure)?.stage ?: "before_commit")
@@ -220,11 +223,15 @@ class PhoneMealRunner(private val store: StateStore, private val remote: Remote,
                 // Refusals and mismatching nutrition require a deliberate retry; only a screen failure gets one immediate attempt.
                 val cause = (error as? PreCommitFailure)?.cause ?: error
                 val interrupted = cause is InterruptedException || Thread.currentThread().isInterrupted // the service is stopping
-                val screenFailure = !interrupted && cause !is MealRefusal && (error is PreCommitFailure || cause !is IllegalArgumentException || cause is ScreenTimeout || cause is DiaryReadFailure)
+                val screenFailure = !interrupted && cause !is MealRefusal && (error is PreCommitFailure || cause !is IllegalArgumentException || cause is ScreenTimeout || cause is DiaryReadFailure || cause is DiaryDateFailure)
                 if (immediate && screenFailure && !unverified && !pressed) return perform(id, plan.put("_resume", true), pending, false, false)
                 result.put("phone_pending", true)
             } else dropPending()
             result
+        }
+        // An unwritten or unverified past-day meal names its day (a complete one does so in its notes).
+        if (result.optString("status") != "complete") MealDates.pastLine(plan.optString("date"))?.let {
+            result.put("message", "$it\n" + result.optString("message"))
         }
         // A cancelled or expired other job never owns the stored remainder.
         if (!stopping && !result.optBoolean("phone_pending")) dropPending()

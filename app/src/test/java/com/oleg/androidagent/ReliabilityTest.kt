@@ -99,14 +99,14 @@ class ReliabilityTest {
         failPost = false
         assertEquals("done", brain.submit(listOf(message(2)), tg))
     }
-    @Test fun pendingReplyExpiresSameDayWithoutContactingPcOrWriting() {
+    @Test fun pendingReplyExpiresOutsideTheDateWindowWithoutContactingPcOrWriting() {
         val store = Store(); var calls = 0
         val http = client { _, _ -> calls++; throw IOException() }
         val brain = PcBrain(config, http, store)
         brain.submit(listOf(message(1)), TelegramApi("1:" + "x".repeat(24), http))
         val key = store.values.keys.single { it.startsWith("pending_pc_") }
         val rows = org.json.JSONArray(store.get(key))
-        rows.getJSONObject(0).put("date", LocalDate.now().minusDays(1).toString())
+        rows.getJSONObject(0).put("date", LocalDate.now().minusDays(MealDates.DAYS_BACK + 1).toString())
         store.put(key, rows.toString())
         assertTrue(brain.resumePhoneRendered({ false }, { "" }) { error("Expired") }.single().text.contains("истекло"))
         assertEquals(1, calls); assertFalse(brain.hasPendingPhone())

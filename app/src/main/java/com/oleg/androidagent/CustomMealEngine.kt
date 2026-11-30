@@ -5,6 +5,10 @@ import java.time.LocalDate
 
 interface CustomMealScreen {
     fun renewExecutionScreen() {}
+    /** The diary day every following call reads and writes; null = today. */
+    fun useDate(date: LocalDate?) {}
+    /** Best effort after a past-day write or read: leave the diary on today. */
+    fun returnToToday() {}
     fun snapshot(meal: String): DiarySnapshot
     fun createCustom(meal: String, item: JSONObject, onContext: (String) -> Unit): String
     fun prepareExisting(meal: String, item: JSONObject, onContext: (String) -> Unit): String = throw IllegalArgumentException("Existing food unsupported")
@@ -41,7 +45,8 @@ class CustomMealEngine(private val store: StateStore, private val ui: CustomMeal
         for (attempt in 0 until 3) {
             if (attempt > 0) pause()
             try { return ui.snapshot(meal) } catch (error: Exception) {
-                if (error is InterruptedException) throw error
+                // The wanted day did not open: stop before the write journal; log() captures this very screen.
+                if (error is InterruptedException || error is DiaryDateFailure) throw error
                 capture(error)
                 failure = error
                 if (error is DiaryReadFailure) break
@@ -53,7 +58,20 @@ class CustomMealEngine(private val store: StateStore, private val ui: CustomMeal
         val journal = JSONObject(store.get("write_intent"))
         require(journal.getString("mode") == "custom" && journal.has("preview")) { "Нет результата сохранения для сверки." }
         val before = DiarySnapshot.parse(journal.getJSONObject("before"))
-        require(before.complete && before.date == LocalDate.now().toString())
+        require(before.complete && MealDates.allowed(before.date))
+        return onDate(before.date) { reconcileOn(journal, before) }
+    }
+    /** Runs [block] with the screen on the day [value]; a past day that was opened is left on today again. */
+    private fun <T> onDate(value: String, used: () -> Boolean = { true }, block: () -> T): T {
+        val date = MealDates.parse(value)
+        ui.useDate(date)
+        try { return block() } finally {
+            if (date != null && date != LocalDate.now() && cleanupPrewrite && used() && !Thread.currentThread().isInterrupted)
+                try { ui.returnToToday() } catch (_: Exception) { }
+            ui.useDate(null)
+        }
+    }
+    private fun reconcileOn(journal: JSONObject, before: DiarySnapshot): JSONObject {
         val preview = journal.getString("preview")
         var verified = false
         var observed: DiarySnapshot? = null
@@ -75,7 +93,10 @@ class CustomMealEngine(private val store: StateStore, private val ui: CustomMeal
         val journal = JSONObject(store.get("write_intent"))
         require(journal.getString("mode") == "custom" && !journal.has("preview")) { "Повтор сохранения запрещён." }
         val before = DiarySnapshot.parse(journal.getJSONObject("before"))
-        require(before.complete && before.date == LocalDate.now().toString())
+        require(before.complete && MealDates.allowed(before.date))
+        return onDate(before.date) { finishOn(journal, before, portionOnly) }
+    }
+    private fun finishOn(journal: JSONObject, before: DiarySnapshot, portionOnly: Boolean): JSONObject {
         val item = journal.getJSONObject("item")
         val preview = if (portionOnly) ui.finishCustomPortion(item) else ui.finishPreparedCustom(item)
         MealNutrition.mismatch(item, preview)?.let { throw NutritionMismatch(it) }
@@ -102,7 +123,11 @@ class CustomMealEngine(private val store: StateStore, private val ui: CustomMeal
             screen?.let { evidence(it, error) }
         } catch (_: Exception) { }
     }
-    fun log(plan: JSONObject): JSONObject = try { logItems(plan) } catch (error: Exception) {
+    fun log(plan: JSONObject): JSONObject {
+        var used = false
+        return onDate(plan.optString("date"), { used }) { logOrExplain(plan) { used = true } }
+    }
+    private fun logOrExplain(plan: JSONObject, onScreen: () -> Unit): JSONObject = try { logItems(plan, onScreen) } catch (error: Exception) {
         capture(error)
         val raw = store.get("write_intent")
         if (raw.isNotBlank() && !JSONObject(raw).optBoolean("diary_save_pressed")) {
@@ -134,9 +159,12 @@ class CustomMealEngine(private val store: StateStore, private val ui: CustomMeal
     private fun markDiarySave() {
         store.put("write_intent", JSONObject(store.get("write_intent")).put("diary_save_pressed", true).toString())
     }
-    private fun logItems(plan: JSONObject): JSONObject {
+    private fun logItems(plan: JSONObject, onScreen: () -> Unit): JSONObject {
         Meals.validate(plan)
-        require(plan.getString("date") == LocalDate.now().toString()) { "Пока поддерживается только сегодняшний дневник." }
+        val date = plan.getString("date")
+        require(MealDates.allowed(date)) { MealDates.REFUSAL }
+        if (date != LocalDate.now().toString() && plan.objects("items").any { it.optString("source") in setOf("existing", "saved") })
+            throw TodayOnlyRefusal("Еду из карточек FatSecret и сохранённые блюда пока записываю только за сегодня.")
         val req = Telemetry.requestHash(plan.optString("_execution_id"))
         val notes = mutableListOf<String>()
         StaleWrite.clear(store)?.let { notes.add(it) }
@@ -152,11 +180,13 @@ class CustomMealEngine(private val store: StateStore, private val ui: CustomMeal
         store.put("custom_remaining", org.json.JSONArray(items).toString())
         saveProgress(plan, items, receipts, unverified)
         for ((index, item) in items.withIndex()) {
+            onScreen()
             ui.renewExecutionScreen()
             progress("ИИ разобрал запрос. Открываю FatSecret и читаю дневник перед записью.")
             // An unreadable diary does not stop the write (a duplicate is cheap); it only makes verification impossible.
-            val before = try { Telemetry.stage(req, "before_snapshot") { beforeSnapshot(plan.getString("meal")) } } catch (error: IllegalArgumentException) { null }
-                ?: DiarySnapshot(LocalDate.now().toString(), plan.getString("meal"), emptyList(), false)
+            val before = try { Telemetry.stage(req, "before_snapshot") { beforeSnapshot(plan.getString("meal")) } }
+                catch (error: IllegalArgumentException) { if (error is DiaryDateFailure) throw error else null }
+                ?: DiarySnapshot(date, plan.getString("meal"), emptyList(), false)
             if (!before.complete) {
                 val note = "Дневник перед записью прочитан не полностью, поэтому записанное нельзя сверить автоматически."
                 if (note !in notes) notes.add(note)
@@ -214,10 +244,12 @@ class CustomMealEngine(private val store: StateStore, private val ui: CustomMeal
         if (unverified.isNotEmpty()) return JSONObject().put("status", "uncertain").put("receipts", receipts)
             .put("message", "Возможно записано. " + unverified.joinToString("\n") +
                 notes.joinToString("") { "\n$it" })
-        val allNotes = (listOf(plan.optString("notes"), WholeMeal.composition(plan)) + notes).filter { it.isNotBlank() }.joinToString("\n")
+        val allNotes = (listOf(MealDates.pastLine(date).orEmpty(), plan.optString("notes"), WholeMeal.composition(plan)) + notes).filter { it.isNotBlank() }.joinToString("\n")
         return JSONObject().put("status", "complete").put("receipts", receipts).put("notes", allNotes)
     }
 }
 
 open class MealRefusal(message: String) : IllegalArgumentException(message)
+/** No later attempt can write this past-day meal, so no remainder is kept. */
+class TodayOnlyRefusal(message: String) : MealRefusal(message)
 class NutritionMismatch(message: String) : MealRefusal(message)

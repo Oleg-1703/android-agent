@@ -31,7 +31,7 @@ class PcBrain(private val config: JSONObject, httpClient: OkHttpClient, private 
     }
     fun finishUnfinished(ready: () -> Boolean, stage: () -> String, session: (() -> JSONObject) -> JSONObject, execute: (JSONObject) -> JSONObject): Rendered {
         val runner = phoneRunner(stage, execute)
-        if (runner.pending() == null) return Rendered("Нет незавершённого приёма на сегодня.", false)
+        if (runner.pending() == null) return Rendered("Нет незавершённого приёма пищи.", false)
         if (!ready()) {
             runner.requestResume()
             return Rendered("Разблокируй телефон. Доделаю сохранённый остаток автоматически, повторно нажимать не нужно.", false)
@@ -62,7 +62,7 @@ class PcBrain(private val config: JSONObject, httpClient: OkHttpClient, private 
     /** A rendered receipt; [confirm] = the PC reopened the meal as a draft, so the message carries the "Записать" button. */
     data class Rendered(val text: String, val confirm: Boolean, val finish: Boolean = false)
     private fun drainPhoneRendered(ready: () -> Boolean, stage: () -> String, session: (() -> JSONObject) -> JSONObject = { it() }, execute: (JSONObject) -> JSONObject): List<Rendered> =
-        plans().drain(ready) { id, prepared -> if (prepared.getJSONObject("plan").getString("date") != LocalDate.now().toString()) phoneRunner(stage, execute).cancel(id, prepared) else session { phoneRunner(stage, execute).run(id, prepared) } }.map { Rendered(receipt(it), retryable(it), it.optBoolean("phone_pending")) }
+        plans().drain(ready) { id, prepared -> if (!MealDates.allowed(prepared.getJSONObject("plan").getString("date"))) phoneRunner(stage, execute).cancel(id, prepared) else session { phoneRunner(stage, execute).run(id, prepared) } }.map { Rendered(receipt(it), retryable(it), it.optBoolean("phone_pending")) }
     fun resumePhoneRendered(ready: () -> Boolean, stage: () -> String, session: (() -> JSONObject) -> JSONObject = { it() }, execute: (JSONObject) -> JSONObject): List<Rendered> {
         val replies = mutableListOf<Rendered>()
         if (pendingJobs().rows().isEmpty() && !plans().pending() && phoneRunner(stage, execute).shouldResume() && ready()) session { phoneRunner(stage, execute).resume() ?: JSONObject() }.takeIf { it.has("status") }?.let {
@@ -74,7 +74,7 @@ class PcBrain(private val config: JSONObject, httpClient: OkHttpClient, private 
             lastConfirm = false
             lastFinish = false
             try {
-                val text = if (row.getString("date") != LocalDate.now().toString()) "Ожидание ответа ПК истекло. Проверь дневник и пришли еду заново, если она не записана."
+                val text = if (!MealDates.allowed(row.getString("date"))) "Ожидание ответа ПК истекло. Проверь дневник и пришли еду заново, если она не записана."
                 else {
                     // Short timeout: this runs between Telegram polls, so a silent PC must not delay the next meal.
                     val result = try { JSONObject(Http.text(client.newBuilder().callTimeout(10, java.util.concurrent.TimeUnit.SECONDS).build(), jobRequest("v1/jobs/$id").get().build(), 16000)) }
@@ -265,7 +265,7 @@ class PcBrain(private val config: JSONObject, httpClient: OkHttpClient, private 
             }
         }
         payload.put("images", photos)
-        payload.put("capabilities", org.json.JSONArray().put("rich_table"))
+        payload.put("capabilities", org.json.JSONArray().put("rich_table").put("past_dates"))
         val phone = config.optBoolean("pc_execute_on_phone")
         if (phone) {
             requireNotNull(executeOnPhone) { "Исполнитель на телефоне не готов." }

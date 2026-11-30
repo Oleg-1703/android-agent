@@ -82,7 +82,10 @@ object MealTable {
     /** Draft reply of a rich PC answer, or null when the PC sent no table. */
     fun draft(result: JSONObject): String? {
         val table = result.optJSONObject("table") ?: return null
-        return mark(html(table, "${mealName(result.optString("meal"))} — проверь расчёт", result.optString("message"), QUESTION))
+        // A past-day draft says its date first.
+        val date = result.optString("date_line").take(80)
+        val title = "${mealName(result.optString("meal"))} — проверь расчёт"
+        return mark(html(table, if (date.isBlank()) title else "$date\n$title", result.optString("message"), QUESTION))
     }
 
     /** Receipt of a verified write, or null when the plan carried no table. */

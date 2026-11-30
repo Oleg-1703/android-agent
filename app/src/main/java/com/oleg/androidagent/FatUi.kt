@@ -11,6 +11,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
+import java.time.LocalDate
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 
@@ -119,6 +120,14 @@ class FatUi(private val context: Context, private val beforeCustomCommit: () -> 
     private val prefix = "com.fatsecret.android:id/"
     private var customCommitStarted = false
     private var existingIdentity: String? = null
+    private var diaryDate: LocalDate? = null
+    private fun targetDate(): LocalDate = diaryDate ?: LocalDate.now()
+    override fun useDate(date: LocalDate?) { diaryDate = date }
+    override fun returnToToday() {
+        diaryDate = null
+        diary(allowDraft = true)
+        requireDate(LocalDate.now())
+    }
     override fun diaryName(): String? = if (existingIdentity == null) null else main { text("food_name_tv").single() }
     override fun commitStarted() = customCommitStarted
     override fun screenStamp(): String = main { root(); requireNotNull(FatAccessibilityService.instance).screenStamp }
@@ -236,7 +245,7 @@ class FatUi(private val context: Context, private val beforeCustomCommit: () -> 
         if (!alreadyOpen) context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         waitFor {
             root()
-            nodes("tab_food").size == 1 || text("actionbar_title").any { it.isNotBlank() } ||
+            nodes("tab_food").size == 1 || text("actionbar_title").any { it.isNotBlank() } || visibleNodes("calendar_row_date_text").isNotEmpty() ||
                 nodes("fem_save_btn").isNotEmpty() || nodes("multi_add_save_section_holder").isNotEmpty() ||
                 visibleNodes("food_journal_settings_list_view_text").isNotEmpty()
         }
@@ -246,7 +255,8 @@ class FatUi(private val context: Context, private val beforeCustomCommit: () -> 
                     "В FatSecret открыт несохранённый продукт. Закончи его вручную или отмени черновик агента через /cancel."
                 }
             }
-            if (main { nodes("tab_food").size == 1 }) {
+            // An open calendar is closed with Back first: the diary tab alone would not leave it.
+            if (main { nodes("tab_food").size == 1 && visibleNodes("calendar_row_date_text").isEmpty() }) {
                 if (main { nodes("date_in_navigation_bar").isEmpty() }) clickId("tab_food")
                 waitFor { nodes("date_in_navigation_bar").size == 1 }
                 return
@@ -256,12 +266,87 @@ class FatUi(private val context: Context, private val beforeCustomCommit: () -> 
         }
         throw IllegalArgumentException("Не найден дневник FatSecret. Войди в свой аккаунт в самом приложении.")
     }
-    private fun requireToday() {
-        val current = main { text("date_in_navigation_bar").singleOrNull()?.lowercase() in setOf("today", "сегодня") }
-        if (!current) {
-            clickId("today_link")
-            waitFor { text("date_in_navigation_bar").singleOrNull()?.lowercase() in setOf("today", "сегодня") }
+    /** Call on the main thread. */
+    private fun headerShows(date: LocalDate): Boolean =
+        text("date_in_navigation_bar").singleOrNull()?.let { FatUiDate.matchesHeader(it, date) } == true
+    private fun requireDate(date: LocalDate) {
+        if (main { headerShows(date) }) return
+        if (date != LocalDate.now()) return openPastDate(date)
+        clickId("today_link")
+        waitFor { headerShows(date) }
+    }
+    /**
+     * Opens a past day through the diary calendar; the diary header proves the day. On failure the screen stays as it is,
+     * so the failure evidence shows it. No gestures: a horizontal swipe could hit the swipe actions of an existing entry.
+     */
+    private fun openPastDate(date: LocalDate) {
+        try {
+            // From today the calendar opens on the current month.
+            if (main { nodes("today_link").size == 1 }) {
+                clickId("today_link")
+                waitFor { headerShows(LocalDate.now()) }
+            }
+            searchState = "diary_date_open_calendar"
+            clickId("header_action_iv")
+            try { waitFor { visibleNodes("calendar_row_date_text").isNotEmpty() } } catch (_: ScreenTimeout) {
+                // The icon may only unfold the date switcher, whose link opens the calendar list.
+                searchState = "diary_date_view_calendar"
+                clickId("view_diet_calendar")
+                waitFor { visibleNodes("calendar_row_date_text").isNotEmpty() }
+            }
+            searchState = "diary_date_calendar"
+            if (!clickCalendarDay(date)) {
+                main {
+                    val months = mutableListOf<AccessibilityNodeInfo>()
+                    var visited = 0
+                    fun walk(node: AccessibilityNodeInfo, depth: Int) {
+                        if (depth > 8 || visited++ > 200) return
+                        if (node.isVisibleToUser && FatUiDate.isMonth(node.text?.toString().orEmpty(), date)) months += node
+                        for (i in 0 until node.childCount) node.getChild(i)?.let { walk(it, depth + 1) }
+                    }
+                    visibleNodes("new_date_navigation").forEach { walk(it, 0) }
+                    require(months.size == 1) { "Нужный день не найден в календаре FatSecret." }
+                    click(months.single())
+                }
+                SystemClock.sleep(500)
+                require(clickCalendarDay(date)) { "Нужный день не найден в календаре FatSecret." }
+            }
+            searchState = "diary_date_verify"
+            waitFor { headerShows(date) }
+        } catch (error: IllegalArgumentException) {
+            throw DiaryDateFailure(date, error)
         }
+    }
+    /** Looks for the day in the calendar list, up first (earlier days), then down. */
+    private fun clickCalendarDay(date: LocalDate): Boolean {
+        for (action in listOf(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD, AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) for (page in 0 until 12) {
+            val clicked = main {
+                val matching = visibleNodes("calendar_row_date_text").mapNotNull { label ->
+                    var row = label.parent
+                    var found: AccessibilityNodeInfo? = null
+                    for (level in 0 until 4) {
+                        val current = row ?: break
+                        if (current.findAccessibilityNodeInfosByViewId(prefix + "calendar_row_date_text").size != 1) break
+                        val holder = current.findAccessibilityNodeInfosByViewId(prefix + "calendar_row_food_holder").singleOrNull()
+                        if (holder != null) {
+                            val texts = listOf("calendar_row_date_text", "calendar_row_day_text").flatMap { id ->
+                                current.findAccessibilityNodeInfosByViewId(prefix + id).map { it.text?.toString().orEmpty() }
+                            }
+                            if (FatUiDate.matchesCalendarRow(texts, date)) found = holder
+                            break
+                        }
+                        row = current.parent
+                    }
+                    found
+                }
+                require(matching.size <= 1) { "Неоднозначная дата в календаре FatSecret." }
+                matching.singleOrNull()?.let { click(it); true } ?: false
+            }
+            if (clicked) return true
+            if (!main { visibleNodes("item_holder").singleOrNull()?.performAction(action) == true }) break
+            SystemClock.sleep(450)
+        }
+        return false
     }
     private fun scrollDiary(forward: Boolean): Boolean {
         val moved = main {
@@ -296,7 +381,7 @@ class FatUi(private val context: Context, private val beforeCustomCommit: () -> 
         throw requireNotNull(failure)
     }
     private fun readFrame(): Frame = main {
-        requireTodayOnMain()
+        requireDateOnMain(targetDate())
         val list = nodes("food_journal_new_body").single()
         val position = FatAccessibilityService.instance?.lastScroll ?: throw FrameRangeMismatch()
         diaryRangeState = "range=${position.from}..${position.to}/${position.count} children=${list.childCount} sameRoot=${position.rootHash == list.hashCode()} sameWindow=${position.window == list.windowId}"
@@ -336,8 +421,8 @@ class FatUi(private val context: Context, private val beforeCustomCommit: () -> 
         }
         Frame(position.from, position.count, rows)
     }
-    private fun requireTodayOnMain() {
-        require(text("date_in_navigation_bar").singleOrNull()?.lowercase() in setOf("today", "сегодня"))
+    private fun requireDateOnMain(date: LocalDate) {
+        require(headerShows(date))
     }
     private fun scanDiary(): Map<Int, DiaryRow> {
         // Refresh adapter bounds once, without a return gesture or a reset to the top.
@@ -401,9 +486,11 @@ class FatUi(private val context: Context, private val beforeCustomCommit: () -> 
     } catch (_: Exception) { emptyList() }
     private fun snapshotTraced(meal: String, trace: ScanTrace): DiarySnapshot {
         require(meal in Meals.types)
-        val date = java.time.LocalDate.now().toString()
+        val target = targetDate()
+        val date = target.toString()
+        val startedOn = LocalDate.now()
         trace.step = "open_diary"
-        diary(); requireToday()
+        diary(); requireDate(target)
         fun section(rows: Map<Int, DiaryRow>): List<Pair<Int, DiaryRow>> {
             trace.step = "find_section"
             trace.rows = rows.size
@@ -419,7 +506,7 @@ class FatUi(private val context: Context, private val beforeCustomCommit: () -> 
         if (content.isEmpty()) {
             val heading = rows.values.single { it.kind == "heading" && it.title.lowercase() in labels(meal) }
             if (heading.calories !in setOf("", "0")) throw DiaryReadFailure("Раздел приёма пищи не раскрылся: заголовок показывает калории, строк нет.")
-            require(java.time.LocalDate.now().toString() == date)
+            require(LocalDate.now() == startedOn)
             return DiarySnapshot(date, meal, emptyList(), true)
         }
         var summary = content.firstOrNull { it.second.kind == "summary" }
@@ -463,11 +550,11 @@ class FatUi(private val context: Context, private val beforeCustomCommit: () -> 
         if (!DiarySectionProof.complete(expectedCount, entries.size,
                 content.any { it.second.kind == "footer" && it.second.detail == "expanded" },
                 content.any { it.second.kind == "other" })) throw DiaryReadFailure("Состав приёма пищи прочитан не полностью.")
-        require(java.time.LocalDate.now().toString() == date) { "Дата изменилась во время чтения." }
+        require(LocalDate.now() == startedOn) { "Дата изменилась во время чтения." }
         return DiarySnapshot(date, meal, entries, true)
     }
     fun today(): String {
-        diary(); requireToday(); top()
+        diary(); requireDate(LocalDate.now()); top()
         val meals = linkedMapOf<String, String>()
         for (i in 0 until 12) {
             main {
@@ -502,7 +589,10 @@ class FatUi(private val context: Context, private val beforeCustomCommit: () -> 
     }
     private fun openMeal(meal: String) {
         require(meal in Meals.types)
-        diary(); requireToday()
+        val date = targetDate()
+        diary(); requireDate(date)
+        // For a past day the header is proved again in the same step as the click.
+        fun requirePastHeaderOnMain() { if (date != LocalDate.now()) requireDateOnMain(date) }
         val labels = when(meal) {
                 "breakfast" -> setOf("breakfast", "завтрак")
                 "lunch" -> setOf("lunch", "обед")
@@ -513,7 +603,7 @@ class FatUi(private val context: Context, private val beforeCustomCommit: () -> 
         val visible = main { nodes("food_journal_heading_row_title").filter { it.text?.toString()?.lowercase() in labels } }
         require(visible.size <= 1) { "Неоднозначный раздел дневника." }
         if (visible.isNotEmpty()) {
-            main { click(visible.single()) }
+            main { requirePastHeaderOnMain(); click(visible.single()) }
             opened = true
         } else top()
         for (i in 0 until 12) {
@@ -521,7 +611,7 @@ class FatUi(private val context: Context, private val beforeCustomCommit: () -> 
             opened = main {
                 val target = nodes("food_journal_heading_row_title").filter { it.text?.toString()?.lowercase() in labels }
                 require(target.size <= 1) { "Неоднозначный раздел дневника." }
-                if (target.isEmpty()) false else { click(target.single()); true }
+                if (target.isEmpty()) false else { requirePastHeaderOnMain(); click(target.single()); true }
             }
             if (opened || !scrollDiary(true)) break
         }
@@ -540,8 +630,9 @@ class FatUi(private val context: Context, private val beforeCustomCommit: () -> 
         }
         waitFor { nodes("edit_text").size == 1 && foodTab()?.isSelected != false }
         main {
-            require(FatUiDate.matches(text("actionbar_subtitle").singleOrNull().orEmpty(), java.time.LocalDate.now())) {
-                "Дата на экране FatSecret не совпадает с сегодняшней или её формат неизвестен. Проверь дату в приложении."
+            if (!FatUiDate.matchesSubtitle(text("actionbar_subtitle").singleOrNull().orEmpty(), date)) {
+                if (date != LocalDate.now()) throw DiaryDateFailure(date)
+                throw IllegalArgumentException("Дата на экране FatSecret не совпадает с сегодняшней или её формат неизвестен. Проверь дату в приложении.")
             }
         }
     }
@@ -1156,6 +1247,12 @@ class FatUi(private val context: Context, private val beforeCustomCommit: () -> 
         main {
             require(requireNotNull(FatAccessibilityService.instance).screenStamp == expectedStamp && previewOnMain() == expectedPreview) {
                 "Экран изменился перед сохранением, сохранение не нажато."
+            }
+            val date = targetDate()
+            if (date != LocalDate.now()) {
+                // The portion screen shows no date, so the proved add-food subtitle is checked, plus any date this screen does show.
+                val shown = listOf(expectedContext.substringAfterLast('\n')) + text("actionbar_subtitle") + text("meal_date_tv")
+                if (!shown.all { FatUiDate.matchesSubtitle(it, date) }) throw DiaryDateFailure(date)
             }
             val save = nodes("fem_save_btn")
             require(save.size == 1)

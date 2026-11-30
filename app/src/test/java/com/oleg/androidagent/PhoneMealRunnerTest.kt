@@ -92,9 +92,9 @@ class PhoneMealRunnerTest {
         assertEquals("failed", runner().run(id, prepared()).getString("status"))
         assertEquals(0, writes)
     }
-    @Test fun yesterdayClaimingStopsWithoutWritingOrRetryingForever() {
+    @Test fun expiredClaimingStopsWithoutWritingOrRetryingForever() {
         lostClaim = true
-        val old = prepared().also { it.getJSONObject("plan").put("date", LocalDate.now().minusDays(1).toString()) }
+        val old = prepared().also { it.getJSONObject("plan").put("date", LocalDate.now().minusDays(MealDates.DAYS_BACK + 1).toString()) }
         assertEquals("failed", runner().run(id, old).getString("status"))
         assertEquals("failed", runner().run(id, old).getString("status"))
         assertEquals(0, writes); assertEquals(1, claims)

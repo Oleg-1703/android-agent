@@ -144,7 +144,7 @@ class MealThreads:
                 # A preview starts with "<name>: <grams> g"; the name itself may contain a colon ("Обед: A + B").
                 written = [receipt.get("preview", "").split("\n", 1)[0].rsplit(":", 1)[0].strip() for receipt in result.get("receipts", [])]
                 items = data.get("plan", {}).get("items", data.get("items", []))
-                out.append({"closed": closed, "meal": data.get("meal", "other"), "items": items,
+                out.append({"closed": closed, "meal": data.get("meal", "other"), "date": data.get("plan", {}).get("date"), "items": items,
                             "written_names": [name for name in written if name],
                             "state": {"logged": "written", "uncertain": "uncertain", "failed": "failed"}.get(state, "pending")})
         return out

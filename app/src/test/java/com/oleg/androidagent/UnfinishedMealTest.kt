@@ -47,6 +47,7 @@ class UnfinishedMealTest {
         assertEquals(1, calls)
         assertNull(runner(28) { error("same version") }.resume())
         val updated = runner(29) { calls++; throw NutritionMismatch("still mismatching") }
+        assertTrue(updated.shouldResume())
         assertNotNull(updated.resume())
         assertNull(updated.resume())
         assertEquals(2, calls); assertEquals(1, claims)
@@ -91,12 +92,78 @@ class UnfinishedMealTest {
         assertEquals(2, result.getJSONArray("receipts").length())
         assertEquals(1, claims)
     }
+    private fun daysAgo(days: Long) = LocalDate.now().minusDays(days).toString()
+    private fun expiredDate() = daysAgo(MealDates.DAYS_BACK + 1)
+    private fun preparedFor(date: String) = prepared().also { it.getJSONObject("plan").put("date", date) }
+    @Test fun aPastDayRemainderKeepsItsDateThroughTheWholeWindow() {
+        for (days in listOf(1L, MealDates.DAYS_BACK)) {
+            store.data.clear()
+            val first = runner { throw NutritionMismatch("mismatch") }.run(id, preparedFor(daysAgo(days)))
+            assertTrue(first.getBoolean("phone_pending"))
+            assertTrue(first.getString("message").startsWith("Дата: "))
+            var written = ""
+            assertEquals("complete", runner { written = it.getString("date"); complete() }.resume(true)!!.getString("status"))
+            assertEquals(daysAgo(days), written)
+        }
+    }
+    @Test fun anUpdateNeverAutomaticallyResumesAPastDayRemainder() {
+        for (days in listOf(1L, MealDates.DAYS_BACK)) {
+            store.data.clear(); claims = 0
+            runner(30) { throw NutritionMismatch("mismatch") }.run(id, preparedFor(daysAgo(days)))
+            store.put("finish_msg", "42")
+            val kept = store.get("unfinished_meal_")
+            val updated = runner(31) { error("An update must not execute a past-day remainder") }
+            assertFalse(updated.shouldResume())
+            assertNull(updated.resume())
+            assertEquals(kept, store.get("unfinished_meal_"))
+            assertEquals("42", store.get("finish_msg"))
+            assertEquals("complete", runner(31) { request ->
+                assertEquals(daysAgo(days), request.getString("date"))
+                complete()
+            }.resume(true)!!.getString("status"))
+            assertEquals(1, claims)
+        }
+    }
+    @Test fun aRequestedPastDayRemainderResumesAfterUnlockWithoutAnotherClaim() {
+        runner(30) { throw NutritionMismatch("mismatch") }.run(id, preparedFor(daysAgo(1)))
+        runner(30) { error("Request only") }.requestResume()
+        val updated = runner(31) { request ->
+            assertEquals(daysAgo(1), request.getString("date"))
+            complete()
+        }
+        assertTrue(updated.shouldResume())
+        assertEquals("complete", updated.resume()!!.getString("status"))
+        assertFalse(updated.shouldResume())
+        assertEquals(1, claims)
+    }
+    @Test fun aPlanOutsideTheWindowNeverExecutes() {
+        for (date in listOf(expiredDate(), daysAgo(-1))) {
+            store.data.clear()
+            assertEquals("failed", runner { error("never executes") }.run(id, preparedFor(date)).getString("status"))
+            assertNull(runner { complete() }.pending())
+        }
+    }
+    @Test fun anUnopenedDayIsRetriedOnceAndKept() {
+        var calls = 0
+        val result = runner { calls++; throw DiaryDateFailure(LocalDate.now().minusDays(1)) }.run(id, preparedFor(daysAgo(1)))
+        assertEquals(2, calls)
+        assertEquals("failed", result.getString("status")); assertEquals("before_commit", result.getString("stage"))
+        assertTrue(result.getBoolean("phone_pending"))
+        assertTrue(result.getString("message").contains("Не удалось открыть в FatSecret дневник за нужную дату (вчера, "))
+    }
+    @Test fun aTodayOnlyRefusalKeepsNoRemainder() {
+        var calls = 0
+        val result = runner { calls++; throw TodayOnlyRefusal("только за сегодня") }.run(id, preparedFor(daysAgo(1)))
+        assertEquals(1, calls); assertEquals("failed", result.getString("status"))
+        assertFalse(result.optBoolean("phone_pending"))
+        assertNull(runner { complete() }.pending())
+    }
     @Test fun cancelAndNewerRequestReplaceTheOnlyPendingMealAndExpiredPlanIsDropped() {
         val runner = runner { throw NutritionMismatch("mismatch") }
         runner.run(id, prepared()); runner.dropPending(); assertNull(runner.pending())
         runner.run("e".repeat(64), prepared())
         assertEquals("e".repeat(64), runner.pending()!!.getString("id"))
-        runner.pending()!!.also { it.getJSONObject("plan").put("date", LocalDate.now().minusDays(1).toString()); store.put("unfinished_meal_", it.toString()) }
+        runner.pending()!!.also { it.getJSONObject("plan").put("date", expiredDate()); store.put("unfinished_meal_", it.toString()) }
         assertNull(runner.pending()); assertNull(runner.resume(true))
     }
     @Test fun actualEngineMarksAfterChecksAndCapturesFailureBeforeCleanup() {
@@ -240,8 +307,7 @@ class UnfinishedMealTest {
     }
     @Test fun anExpiredOtherJobDoesNotDropTheRemainder() {
         runner { throw NutritionMismatch("mismatch") }.run(id, prepared())
-        val old = prepared().also { it.getJSONObject("plan").put("date", LocalDate.now().minusDays(1).toString()) }
-        runner { error("cancelled jobs never execute") }.run("e".repeat(64), old)
+        runner { error("cancelled jobs never execute") }.run("e".repeat(64), preparedFor(expiredDate()))
         assertEquals(id, runner { complete() }.pending()!!.getString("id"))
     }
     @Test fun aStoppingServiceDoesNotRetryAtOnce() {
@@ -325,7 +391,7 @@ class UnfinishedMealTest {
         active.run("a".repeat(64), prepared())
         assertEquals("", store.get(marker))
         store.put(marker, "45")
-        active.pending()!!.also { it.getJSONObject("plan").put("date", LocalDate.now().minusDays(1).toString()); store.put("unfinished_meal_", it.toString()) }
+        active.pending()!!.also { it.getJSONObject("plan").put("date", expiredDate()); store.put("unfinished_meal_", it.toString()) }
         assertNull(active.pending())
         assertEquals("", store.get(marker))
     }

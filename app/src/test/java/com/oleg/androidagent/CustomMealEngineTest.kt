@@ -68,6 +68,57 @@ class CustomMealEngineTest {
         assertEquals(2, screen.saves)
         assertEquals(listOf("renew", "snapshot", "snapshot", "renew", "snapshot", "snapshot"), events)
     }
+    private fun planFor(date: LocalDate) = plan().put("date", date.toString())
+    /** A screen that records which diary day the engine selected. */
+    private fun dated(events: MutableList<String>, failNavigation: Boolean = false) = object : CustomMealScreen by screen {
+        var day: LocalDate? = null
+        override fun useDate(date: LocalDate?) { day = date; events.add("use ${date ?: "-"}") }
+        override fun returnToToday() { events.add("today") }
+        override fun snapshot(meal: String): DiarySnapshot {
+            if (failNavigation) throw DiaryDateFailure(day!!)
+            return screen.snapshot(meal).copy(date = (day ?: LocalDate.now()).toString())
+        }
+        override fun failureEvidence(): JSONObject { events.add("capture"); return JSONObject() }
+    }
+    @Test fun aPastDayMealIsWrittenAndVerifiedOnItsDateThenTheDiaryReturnsToToday() {
+        val day = LocalDate.now().minusDays(1)
+        val events = mutableListOf<String>()
+        val result = CustomMealEngine(store, dated(events), pause = {}).log(planFor(day))
+        assertEquals("complete", result.getString("status"))
+        assertTrue(result.getString("notes").startsWith("Дата: вчера, "))
+        assertEquals(listOf("use $day", "today", "use -"), events)
+        assertEquals(1, screen.saves)
+    }
+    @Test fun aTodayMealNeverReturnsTheDiaryOrNamesTheDate() {
+        val events = mutableListOf<String>()
+        val result = CustomMealEngine(store, dated(events), pause = {}).log(plan())
+        assertFalse(result.getString("notes").contains("Дата:"))
+        assertEquals(listOf("use ${LocalDate.now()}", "use -"), events)
+    }
+    @Test fun anUnopenedDayFailsBeforeTheWriteMarkWithOneCapture() {
+        val day = LocalDate.now().minusDays(MealDates.DAYS_BACK)
+        val events = mutableListOf<String>()
+        try { CustomMealEngine(store, dated(events, true), pause = {}).log(planFor(day)); fail() } catch (error: DiaryDateFailure) {
+            assertTrue(error.message!!.contains(MealDates.label(day)))
+        }
+        assertEquals(listOf("use $day", "capture", "today", "use -"), events)
+        assertEquals("", store.get("write_intent"))
+        assertEquals(0, screen.creations); assertEquals(0, screen.saves)
+    }
+    @Test fun datesOutsideTheWindowNeverReachTheScreen() {
+        for (day in listOf(LocalDate.now().minusDays(MealDates.DAYS_BACK + 1), LocalDate.now().plusDays(1))) {
+            try { engine.log(planFor(day)); fail() } catch (error: IllegalArgumentException) { assertEquals(MealDates.REFUSAL, error.message) }
+        }
+        assertEquals(0, screen.creations); assertEquals(0, screen.saves)
+    }
+    @Test fun existingAndSavedFoodStayTodayOnly() {
+        for (source in listOf("existing", "saved")) {
+            val request = planFor(LocalDate.now().minusDays(1))
+            request.getJSONArray("items").getJSONObject(0).put("source", source).remove("nutrition")
+            try { engine.log(request); fail() } catch (_: TodayOnlyRefusal) { }
+        }
+        assertEquals(0, screen.existingSelections); assertEquals(0, screen.saves)
+    }
     @Test fun customFoodIsSavedAndVerifiedWithoutCatalogOrConfirmation() {
         assertEquals("complete", engine.log(plan()).getString("status"))
         assertEquals(1, screen.creations); assertEquals(1, screen.saves)
