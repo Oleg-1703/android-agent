@@ -41,8 +41,18 @@ object DiaryVerification {
         }
         return if (Regex(NUMBER).matches(token)) number(token) else null
     }
+    private val servings = Regex("^[\\s\\p{Zs}]*([0-9½¼¾⅓⅔][0-9½¼¾⅓⅔./ \\u00a0]*?)[\\s\\p{Zs}]*[x×х][\\s\\p{Zs}]*([0-9]+(?:[.,][0-9]+)?[\\s\\p{Zs}]*[gг])(?:,[\\s\\p{Zs}]+(.+))?$")
+    /** A diary row's total weight. FatSecret also writes servings: «2 1/2 x 100g, 250 г» (the last part is the total). */
+    fun rowGrams(value: String): java.math.BigDecimal? {
+        val match = servings.matchEntire(value.trim()) ?: return grams(value)
+        val (count, unit, total) = match.destructured
+        val product = grams("$count g")?.let { n -> grams(unit)?.multiply(n, java.math.MathContext.DECIMAL128) } ?: return null
+        if (total.isEmpty()) return product
+        return grams(total)?.takeIf { (it - product).abs() <= java.math.BigDecimal.ONE }
+    }
+    private val weight = Regex("[0-9½¼¾⅓⅔][\\s\\p{Zs}]*[gг](?![\\p{L}])", RegexOption.IGNORE_CASE)
     fun gramsMatch(value: String, approved: java.math.BigDecimal): Boolean =
-        grams(value)?.let { (it - approved).abs() <= java.math.BigDecimal("0.5") } ?: false
+        rowGrams(value)?.let { (it - approved).abs() <= java.math.BigDecimal("0.5") } ?: false
     fun calories(value: String): java.math.BigDecimal? = Regex("^[\\s\\p{Zs}]*($NUMBER)[\\s\\p{Zs}]*(?:\\([0-9]+%\\))?[\\s\\p{Zs}]*(?:ккал|kcal)?[\\s\\p{Zs}]*$", RegexOption.IGNORE_CASE)
         .matchEntire(value)?.groupValues?.get(1)?.let(::number)
 
@@ -70,7 +80,11 @@ object DiaryVerification {
         val approvedGrams = grams(lines.firstOrNull()?.substringAfterLast(':') ?: return false) ?: return false
         val approvedCalories = calories(lines.getOrNull(1)?.substringBefore(';') ?: return false) ?: return false
         val actualCalories = calories(row.calories) ?: return false
-        return gramsMatch(row.portion, approvedGrams) && (actualCalories - approvedCalories).abs() <= java.math.BigDecimal.ONE
+        // An unknown portion wording does not undo the proof: one new row in this meal and day with the approved calories.
+        // Any weight written in grams must parse and agree. Tiny calorie values prove too little on their own.
+        val portion = if (weight.containsMatchIn(row.portion)) gramsMatch(row.portion, approvedGrams)
+            else row.portion.isNotBlank() && approvedCalories >= java.math.BigDecimal(20)
+        return portion && (actualCalories - approvedCalories).abs() <= java.math.BigDecimal.ONE
     }
 }
 

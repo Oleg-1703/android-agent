@@ -96,4 +96,22 @@ class DiaryVerificationTest {
         }
         assertNull(DiaryVerification.added(before, before.copy(entries = listOf(old.copy(portion = "200 1/4 г")))))
     }
+    @Test fun servingRowsAndUnknownWordingAreVerified() {
+        assertTrue(DiaryVerification.gramsMatch("2 1/2 x 100g, 250 г", java.math.BigDecimal(250)))
+        assertTrue(DiaryVerification.gramsMatch("2½ x 100g", java.math.BigDecimal(250)))
+        assertFalse(DiaryVerification.gramsMatch("2 1/2 x 100g, 250 г", java.math.BigDecimal(100)))
+        assertNull(DiaryVerification.rowGrams("2 x 100g, 250 г"))
+        val empty = before.copy(entries = emptyList())
+        fun verified(portion: String, calories: String, approved: String = "Филе: 250 g\n365 (15%) ккал; Б 50г") =
+            DiaryVerification.addedExactly(empty, empty.copy(entries = listOf(DiaryEntry("Филе", portion, calories))), approved)
+        assertTrue(verified("2 1/2 x 100g, 250 г", "365"))
+        assertFalse(verified("2 1/2 x 100g, 250 г", "300"))
+        assertFalse(verified("110 г", "365"))
+        assertFalse(verified("2 x 100g, 300 г", "365"))
+        assertFalse(verified("203 1/0 г", "365"))
+        assertFalse(verified("100 г, 250 г", "365"))
+        assertTrue(verified("1 порция", "365"))
+        assertFalse(verified("1 порция", "300"))
+        assertFalse(verified("1 порция", "5", "Вода: 250 g\n5 ккал; Б 0г"))
+    }
 }

@@ -827,6 +827,8 @@ class DeviceSmoke : Instrumentation() {
                     check(DiaryVerification.gramsMatch("203 1/2 г", java.math.BigDecimal("203.5")))
                     check(DiaryVerification.gramsMatch("203\u00a0½ г", java.math.BigDecimal("203.5")))
                     check(DiaryVerification.calories("645 (26%) ккал") == java.math.BigDecimal("645"))
+                    check(DiaryVerification.gramsMatch("2 1/2 x 100g, 250 г", java.math.BigDecimal(250)))
+                    check(DiaryVerification.gramsMatch("2 1/2 x 100g", java.math.BigDecimal(250)))
                     check(FatUiDate.matches("вторник, дек. 01", java.time.LocalDate.of(2026, 12, 1), ru))
                     check(!FatUiDate.matches("вторник, дек. 10", java.time.LocalDate.of(2026, 12, 1), ru))
                     for (offset in 0L until 365L) {
