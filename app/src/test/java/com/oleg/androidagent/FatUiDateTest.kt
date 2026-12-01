@@ -65,4 +65,17 @@ class FatUiDateTest {
         assertTrue(FatUiDate.isMonth("Nov", day, Locale.ENGLISH)); assertTrue(FatUiDate.isMonth("Ноябрь 2026", day, Locale.ENGLISH))
         assertFalse(FatUiDate.isMonth("Nov 2025", day, Locale.ENGLISH)); assertFalse(FatUiDate.isMonth("December", day, Locale.ENGLISH))
     }
+
+    @Test fun zeroPaddedDayMatchesTheLiveSubtitle() {
+        val day = java.time.LocalDate.of(2026, 12, 1)
+        val ru = java.util.Locale.forLanguageTag("ru")
+        for (offset in 0L..30L) {
+            val date = day.plusDays(offset)
+            val shown = date.format(java.time.format.DateTimeFormatter.ofPattern("EEEE, MMM dd", ru))
+            org.junit.Assert.assertTrue(shown, FatUiDate.matches(shown, date, ru))
+            org.junit.Assert.assertFalse(shown, FatUiDate.matches(shown, date.plusDays(1), ru))
+        }
+        org.junit.Assert.assertFalse(FatUiDate.matches("Dec 10", day, java.util.Locale.ENGLISH))
+        org.junit.Assert.assertTrue(FatUiDate.matches("Tuesday, Dec 01", day, java.util.Locale.ENGLISH))
+    }
 }

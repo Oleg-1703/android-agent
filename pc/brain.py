@@ -949,8 +949,11 @@ class Handler(BaseHTTPRequestHandler):
                 length = int(self.headers.get("Content-Length", "0"))
                 if not 1 <= length <= 180000 or self.headers.get("Transfer-Encoding"):
                     raise ValueError("invalid_evidence")
-                agent_evidence.save(json.loads(self.rfile.read(length)), self.server.cwd)
+                body = json.loads(self.rfile.read(length))
+                saved = agent_evidence.save(body, self.server.cwd)
                 self.respond(200, {"accepted": True})
+                threading.Thread(target=agent_evidence.escalate, daemon=True,
+                                 args=(saved, body, self.server.config.get("developer_wake") or [])).start()
             except (ValueError, TypeError, KeyError, AttributeError):
                 self.respond(400, {"error": "invalid_evidence"})
             except OSError:

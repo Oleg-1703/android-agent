@@ -26,6 +26,26 @@ class EvidenceTests(unittest.TestCase):
         self.assertNotIn("screen failed", str(emit.call_args))
         self.assertNotIn("TextView", str(emit.call_args))
 
+    @patch.object(agent_evidence.telemetry, "emit")
+    def test_failure_wakes_developer_once_and_retries_after_a_failed_wake(self, emit):
+        with tempfile.TemporaryDirectory() as folder:
+            body = self.body()
+            path = agent_evidence.save(body, folder)
+            calls, codes = [], [1, 0, 0]
+
+            def runner(command, **kwargs):
+                calls.append(command)
+                return type("R", (), {"returncode": codes[len(calls) - 1]})()
+
+            self.assertFalse(agent_evidence.escalate(path, body, [], runner, now=1000))
+            self.assertFalse(agent_evidence.escalate(path, body, ["wake"], runner, now=1000))
+            self.assertTrue(agent_evidence.escalate(path, body, ["wake"], runner, now=1001))
+            self.assertFalse(agent_evidence.escalate(path, body, ["wake"], runner, now=1002))
+            self.assertTrue(agent_evidence.escalate(path, body, ["wake"], runner, now=1001 + 1800))
+            self.assertEqual(len(calls), 3)
+            self.assertIn(path.name, calls[0][-1])
+            self.assertNotIn(body["error"], calls[0][-1])
+
     def test_invalid_package_metadata_and_bounds_rejected(self):
         for update in ({"job": "../escape"}, {"stage": "private screen text"}, {"error": "x" * 701},
                        {"screen": {**self.body()["screen"], "package": "keyboard"}}):

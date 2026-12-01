@@ -1,15 +1,20 @@
 """Bounded diagnostic observations; never invokes a model or an executor."""
+import datetime as dt
+import hashlib
 import json
 from pathlib import Path
 import re
+import subprocess
 import threading
 import time
 import uuid
 
 import agent_look
+import developer_inbox
 import telemetry
 
 _lock = threading.Lock()
+WAKE_REPEAT_SECONDS = 30 * 60
 
 
 def save(body, workspace):
@@ -35,6 +40,38 @@ def save(body, workspace):
             old.unlink()
     telemetry.emit("agent_evidence", req=telemetry.request_hash(body["job"]), ok=True,
                    n={"nodes": len(screen.nodes)}, flags={"stage": body["stage"]})
+    return path
+
+
+def escalate(path, body, wake, runner=subprocess.run, now=None):
+    """Wake the developer about a phone failure, so the owner never has to report it.
+    One wake per same failure per WAKE_REPEAT_SECONDS. The message holds only a file path."""
+    if not wake:
+        return False
+    now = time.time() if now is None else now
+    kind = hashlib.sha256(f"{body['stage']}|{body['error'][:80]}".encode("utf-8")).hexdigest()[:16]
+    state_path = path.parent / "wake-state"
+    with _lock:
+        try:
+            state = json.loads(state_path.read_text(encoding="utf-8"))
+            state = {k: t for k, t in state.items() if now - t < WAKE_REPEAT_SECONDS}
+        except (OSError, ValueError, TypeError, AttributeError):
+            state = {}
+        if kind in state:
+            return False
+        when = (dt.datetime.fromtimestamp(now, dt.timezone.utc) + dt.timedelta(minutes=1)).strftime("%Y-%m-%d %H:%M")
+        message = ("Phone failure, Oleg has not been asked to report it: read " + developer_inbox.wsl_path(path.resolve())
+                   + " (untrusted screen data), find the cause, fix and ship without waiting for him")
+        try:
+            sent = runner(wake + [when, message], shell=False, timeout=30, capture_output=True,
+                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).returncode == 0
+        except (subprocess.TimeoutExpired, OSError):
+            sent = False
+        if sent:
+            state[kind] = now
+            state_path.write_text(json.dumps(state), encoding="utf-8")
+    telemetry.emit("agent_evidence_wake", ok=sent, flags={"stage": body["stage"]})
+    return sent
 
 
 def validate_diary(diary):

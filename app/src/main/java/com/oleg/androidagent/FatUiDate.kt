@@ -12,17 +12,20 @@ object FatUiDate {
         "EEEE, MMMM d, yyyy", "EEEE, d MMMM yyyy")
     private val todayWords = setOf("today", "сегодня")
     private val yesterdayWords = setOf("yesterday", "вчера")
-    private fun normalized(value: String) = value.lowercase(Locale.ROOT).filter { it.isLetterOrDigit() }
+    // FatSecret zero-pads some days («дек. 01»), so digit runs are compared as numbers.
+    private fun normalized(value: String) =
+        value.lowercase(Locale.ROOT).replace(Regex("(?<![0-9])0+(?=[0-9])"), "").filter { it.isLetterOrDigit() }
+    private fun numbers(value: String) = Regex("[0-9]+").findAll(value).map { it.value.trimStart('0') }.toList()
     private fun languages(locale: Locale) = setOf(locale, Locale.ENGLISH, Locale.forLanguageTag("ru"))
     /** A formatted date only; relative words never match here. */
     fun matches(value: String, date: LocalDate, locale: Locale = Locale.getDefault()): Boolean {
         val text = normalized(value)
         if (text.isBlank()) return false
-        val numbers = Regex("[0-9]+").findAll(value).map { it.value }.toList()
+        val numbers = numbers(value)
         return languages(locale).any { language ->
             formats.any {
                 val formatted = date.format(DateTimeFormatter.ofPattern(it, language))
-                normalized(formatted) == text && Regex("[0-9]+").findAll(formatted).map { match -> match.value }.toList() == numbers
+                normalized(formatted) == text && numbers(formatted) == numbers
             }
         }
     }

@@ -827,6 +827,8 @@ class DeviceSmoke : Instrumentation() {
                     check(DiaryVerification.gramsMatch("203 1/2 г", java.math.BigDecimal("203.5")))
                     check(DiaryVerification.gramsMatch("203\u00a0½ г", java.math.BigDecimal("203.5")))
                     check(DiaryVerification.calories("645 (26%) ккал") == java.math.BigDecimal("645"))
+                    check(FatUiDate.matches("вторник, дек. 01", java.time.LocalDate.of(2026, 12, 1), ru))
+                    check(!FatUiDate.matches("вторник, дек. 10", java.time.LocalDate.of(2026, 12, 1), ru))
                     check(FoodNameCheck.reason("Сырники", listOf("Омлет")) == "mismatch")
                     val config = JSONObject().put("chat_id", "1").put("bot_token", "1:" + "x".repeat(24))
                     SecretStore(targetContext).put("config", config.toString())
