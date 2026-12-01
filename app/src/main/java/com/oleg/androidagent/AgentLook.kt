@@ -4,7 +4,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Locale
 
-/** Observation data only. No model action is ever executed. */
+/** Observation data only: /look executes nothing; pre-save recovery runs the allow list in Recovery.kt. */
 internal object AgentLook {
     const val DESCRIPTION = "посмотреть экран FatSecret и назвать следующий шаг, без нажатий"
     const val USAGE = "Например: /look Как добавить еду на ужин?"

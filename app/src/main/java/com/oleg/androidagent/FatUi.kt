@@ -15,10 +15,11 @@ import java.time.LocalDate
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 
-/** A fixed recipe for the observed FatSecret 11 UI. The model never supplies actions. */
+/** A fixed meal recipe with allow-listed pre-save screen recovery. */
 class FatUi(private val context: Context, private val beforeCustomCommit: () -> Unit = {}) : MealScreen, CustomMealScreen {
     private class FrameRangeMismatch : IllegalArgumentException("FatSecret не сообщил полные границы списка. Результат требует ручной проверки.")
     var candidateResolver: ((org.json.JSONObject, List<Row>, Boolean) -> Int?)? = null
+    var recoveryAdviser: ((org.json.JSONObject) -> org.json.JSONObject)? = null
     var searchProgress: ((String) -> Unit)? = null
     private var screenLease: ScreenLease? = null
     fun canExecute() = (FatAccessibilityService.instance != null || AccessibilityGuard.current?.ensure() == true) &&
@@ -35,6 +36,73 @@ class FatUi(private val context: Context, private val beforeCustomCommit: () -> 
     }
     override fun renewExecutionScreen() {
         main { screenLease?.renew() }
+    }
+    override fun canRecover() = recoveryAdviser != null
+    override fun recover(goal: String, error: String): Boolean {
+        check(Looper.myLooper() != Looper.getMainLooper())
+        val advise = recoveryAdviser ?: return false
+        return Recovery.run(goal, error, ::failureEvidence, advise, ::performRecovery, ::renewExecutionScreen)
+    }
+    private fun performRecovery(step: Recovery.Step): Boolean {
+        if (step.action == "wait") {
+            val active = main { val tree = root(); tree.recycle(); true }
+            if (active) Thread.sleep(2000)
+            return active
+        }
+        return main {
+            val tree = root()
+            val matches = mutableListOf<AccessibilityNodeInfo>()
+            try {
+                if (step.action == "back") return@main requireNotNull(FatAccessibilityService.instance)
+                    .performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+                val expected = step.node ?: return@main false
+                val display = context.getSystemService(android.view.WindowManager::class.java).maximumWindowMetrics.bounds
+                var visited = 0
+                fun walk(node: AccessibilityNodeInfo, depth: Int) {
+                    if (++visited > 3000 || depth > 60 || node.packageName?.toString() != Recovery.PACKAGE) return
+                    val bounds = Rect()
+                    node.getBoundsInScreen(bounds)
+                    if (node.isVisibleToUser && !node.isPassword && bounds.intersect(0, 0, display.width(), display.height())) {
+                        val actual = org.json.JSONObject().put("id", node.viewIdResourceName.orEmpty().substringAfterLast('/'))
+                            .put("text", node.text?.toString().orEmpty()).put("desc", node.contentDescription?.toString().orEmpty())
+                            .put("bounds", org.json.JSONArray(listOf(bounds.left, bounds.top, bounds.right, bounds.bottom)))
+                        if (Recovery.sameNode(expected, actual)) matches.add(AccessibilityNodeInfo.obtain(node))
+                    }
+                    for (i in 0 until node.childCount) {
+                        val child = node.getChild(i) ?: continue
+                        try { walk(child, depth + 1) } finally { child.recycle() }
+                    }
+                }
+                walk(tree, 0)
+                if (visited > 3000 || matches.size != 1) return@main false
+                val node = matches.single()
+                if (!node.isEnabled || node.isEditable) return@main false
+                // Re-evaluate OK against the fresh screen, including any newly appeared destructive dialog.
+                val current = failureEvidenceOnMain() ?: return@main false
+                val fresh = current.optJSONArray("nodes")
+                val observed = fresh?.let { array -> (0 until array.length()).map { array.getJSONObject(it) }
+                    .filter { Recovery.sameNode(expected, it) }.singleOrNull() } ?: return@main false
+                when (step.action) {
+                    "tap" -> Recovery.tapAllowed(observed, current) && tapOnMain(node)
+                    "scroll_down", "scroll_up" -> node.isScrollable && node.performAction(
+                        if (step.action == "scroll_down") AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+                    else -> false
+                }
+            } finally {
+                matches.forEach { it.recycle() }
+                tree.recycle()
+            }
+        }
+    }
+    /** A heading or tab label is often not clickable itself; its row is. */
+    private fun tapOnMain(node: AccessibilityNodeInfo): Boolean {
+        var target = node
+        repeat(4) {
+            if (target.isClickable) return target.isEnabled &&
+                !Recovery.commitId(target.viewIdResourceName.orEmpty()) && target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            target = target.parent ?: return false
+        }
+        return false
     }
     /** Resume the owner's task and observe only; no diary recipe or model execution. */
     internal fun lookScreen(): org.json.JSONObject {
@@ -66,10 +134,11 @@ class FatUi(private val context: Context, private val beforeCustomCommit: () -> 
             requireNotNull(last) { "Не удалось прочитать FatSecret. Открой его и повтори /look." }
         }
     }
-    override fun failureEvidence(): org.json.JSONObject? = main {
+    override fun failureEvidence(): org.json.JSONObject? = main { failureEvidenceOnMain() }
+    private fun failureEvidenceOnMain(): org.json.JSONObject? {
         val active = FatAccessibilityService.instance?.rootInActiveWindow
         try {
-            if (active?.packageName?.toString() != FatAccessibilityService.FATSECRET_PACKAGE) null
+            if (active?.packageName?.toString() != FatAccessibilityService.FATSECRET_PACKAGE) return null
             else {
                 val display = context.getSystemService(android.view.WindowManager::class.java).maximumWindowMetrics.bounds
                 var visited = 0
@@ -100,7 +169,7 @@ class FatUi(private val context: Context, private val beforeCustomCommit: () -> 
                     }
                 }
                 walk(active!!, 0)
-                AgentLook.screen(display.width(), display.height(), collected.asSequence()).also {
+                return AgentLook.screen(display.width(), display.height(), collected.asSequence()).also {
                     if (cut) it.put("truncated", true)
                 }
             }

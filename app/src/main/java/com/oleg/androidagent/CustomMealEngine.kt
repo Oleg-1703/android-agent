@@ -5,6 +5,8 @@ import java.time.LocalDate
 
 interface CustomMealScreen {
     fun renewExecutionScreen() {}
+    fun canRecover(): Boolean = false
+    fun recover(goal: String, error: String): Boolean = false
     /** The diary day every following call reads and writes; null = today. */
     fun useDate(date: LocalDate?) {}
     /** Best effort after a past-day write or read: leave the diary on today. */
@@ -180,11 +182,26 @@ class CustomMealEngine(private val store: StateStore, private val ui: CustomMeal
         store.put("custom_remaining", org.json.JSONArray(items).toString())
         saveProgress(plan, items, receipts, unverified)
         for ((index, item) in items.withIndex()) {
+            val recovery = PreSaveRecovery { goal, error ->
+                var ok = false
+                try {
+                    // Recovery changes the screen, and the developer needs the first surprise.
+                    if (ui.canRecover()) capture(IllegalStateException(error.ifBlank { "pre-save screen failure" }))
+                    ok = ui.recover(goal, error)
+                    // Advice may have used most of the lease; the retry, Save and readback need a full one.
+                    if (ok) ui.renewExecutionScreen()
+                    ok
+                } finally {
+                    Telemetry.log("stage", req, ok, flags = mapOf("stage" to "recover"))
+                }
+            }
             onScreen()
             ui.renewExecutionScreen()
             progress("ИИ разобрал запрос. Открываю FatSecret и читаю дневник перед записью.")
             // An unreadable diary does not stop the write (a duplicate is cheap); it only makes verification impossible.
-            val before = try { Telemetry.stage(req, "before_snapshot") { beforeSnapshot(plan.getString("meal")) } }
+            val before = try { recovery.run("Открыть дневник за $date и прочитать приём пищи ${plan.getString("meal")}") {
+                Telemetry.stage(req, "before_snapshot") { beforeSnapshot(plan.getString("meal")) }
+            } }
                 catch (error: IllegalArgumentException) { if (error is DiaryDateFailure) throw error else null }
                 ?: DiarySnapshot(date, plan.getString("meal"), emptyList(), false)
             if (!before.complete) {
@@ -199,10 +216,14 @@ class CustomMealEngine(private val store: StateStore, private val ui: CustomMeal
                 store.put("write_intent", JSONObject(store.get("write_intent")).put("context", context).toString())
             }
             var savedDraft: SavedMealDraft? = null
-            val preview = Telemetry.stage(req, if (existing) "prepare_existing" else "create_custom") {
+            val preview = recovery.run("Подготовить еду в FatSecret за $date, ${plan.getString("meal")}, до сохранения в дневник",
+                // Once the custom product was created, a retry would create it again.
+                repeatable = { !ui.commitStarted() }) {
+                Telemetry.stage(req, if (saved) "prepare_saved" else if (existing) "prepare_existing" else "create_custom") {
                     if (saved) ui.prepareSaved(plan.getString("meal"), item, onContext).also { savedDraft = it }.preview()
                     else if (existing) ui.prepareExisting(plan.getString("meal"), item, onContext)
                     else ui.createCustom(plan.getString("meal"), item, onContext)
+                }
             }
             if (!existing) MealNutrition.mismatch(item, preview)?.let { throw NutritionMismatch(it) }
             val diaryName = if (existing) ui.diaryName() else null

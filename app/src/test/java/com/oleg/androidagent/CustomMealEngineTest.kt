@@ -31,6 +31,7 @@ class CustomMealEngineTest {
             return "Own food: 200 g\n${if (wrongNutrition) 418 else 209} ккал; Б 9.5, Ж 11, У 18"
         }
         override fun screenStamp() = "fixed"
+        override fun commitStarted() = false
         override fun prepareExisting(meal: String, item: JSONObject, onContext: (String) -> Unit): String {
             onContext("Breakfast\nToday")
             existingSelections++
@@ -44,6 +45,169 @@ class CustomMealEngineTest {
     private val engine = CustomMealEngine(store, screen) {}
     private fun plan(): JSONObject = Meals.parse("/meal ${LocalDate.now()} breakfast own food=200").also {
         it.getJSONArray("items").getJSONObject(0).put("nutrition", JSONObject("""{"basis_grams":"200","calories":"209","protein":"9.5","fat":"11","carbs":"18"}"""))
+    }
+    @Test fun prepareRecoveryRetriesTheSameStageExactlyOnceForCustomAndExisting() {
+        for (source in listOf("user", "existing")) {
+            val localStore = Store()
+            val base = Screen(localStore)
+            var attempts = 0
+            var recoveries = 0
+            val recovering = object : CustomMealScreen by base {
+                override fun recover(goal: String, error: String): Boolean { recoveries++; return true }
+                override fun createCustom(meal: String, item: JSONObject, onContext: (String) -> Unit): String {
+                    if (++attempts == 1) throw IllegalArgumentException("popup")
+                    return base.createCustom(meal, item, onContext)
+                }
+                override fun prepareExisting(meal: String, item: JSONObject, onContext: (String) -> Unit): String {
+                    if (++attempts == 1) throw IllegalArgumentException("popup")
+                    return base.prepareExisting(meal, item, onContext)
+                }
+            }
+            val request = plan()
+            if (source == "existing") request.objects("items").single().put("source", source).remove("nutrition")
+            CustomMealEngine(localStore, recovering, pause = {}).log(request)
+            assertEquals(2, attempts); assertEquals(1, recoveries); assertEquals(1, base.saves)
+        }
+    }
+    @Test fun savedPreparationRecoversOnceAndEmitsOneRecoveryEvent() {
+        for (helped in listOf(true, false)) {
+            val localStore = Store()
+            val base = Screen(localStore)
+            var attempts = 0
+            val draft = SavedMealDraft("Own food", listOf(SavedIngredient("Own food", "200")), "209", "9.5", "11", "18")
+            val recovering = object : CustomMealScreen by base {
+                override fun recover(goal: String, error: String) = helped
+                override fun prepareSaved(meal: String, item: JSONObject, onContext: (String) -> Unit): SavedMealDraft {
+                    onContext("Breakfast")
+                    if (++attempts == 1) throw IllegalArgumentException("popup")
+                    return draft
+                }
+                override fun saveSaved(draft: SavedMealDraft, meal: String, stamp: String, beforeDiarySave: () -> Unit) {
+                    beforeDiarySave()
+                    base.save(draft.preview(), stamp, "Breakfast")
+                }
+            }
+            val previous = Telemetry.buffer
+            val buffer = EventBuffer(localStore)
+            Telemetry.buffer = buffer
+            try {
+                val request = plan()
+                request.objects("items").single().put("source", "saved").remove("nutrition")
+                try {
+                    assertEquals("complete", CustomMealEngine(localStore, recovering, pause = {}).log(request).getString("status"))
+                    assertTrue(helped)
+                } catch (_: IllegalArgumentException) { assertFalse(helped) }
+                val events = buffer.pending().filter { it.optString("type") == "stage" && it.optJSONObject("flags")?.optString("stage") == "recover" }
+                assertEquals(1, events.size)
+                assertEquals(helped, events.single().getBoolean("ok"))
+                assertEquals(if (helped) 2 else 1, attempts)
+                assertEquals(if (helped) 1 else 0, base.saves)
+            } finally { Telemetry.buffer = previous }
+        }
+    }
+    @Test fun aSecondPreparationFailurePropagatesWithEvidenceWithoutSaving() {
+        var attempts = 0
+        var recoveries = 0
+        var captures = 0
+        val failing = object : CustomMealScreen by screen {
+            override fun recover(goal: String, error: String): Boolean { recoveries++; return true }
+            override fun createCustom(meal: String, item: JSONObject, onContext: (String) -> Unit): String {
+                attempts++; throw IllegalArgumentException("popup")
+            }
+            override fun failureEvidence() = JSONObject()
+        }
+        try { CustomMealEngine(store, failing, evidence = { _, _ -> captures++ }, pause = {}).log(plan()); fail() }
+        catch (_: IllegalArgumentException) { }
+        assertEquals(2, attempts); assertEquals(1, recoveries); assertEquals(1, captures); assertEquals(0, screen.saves)
+    }
+    @Test fun dateSnapshotRecoveryRestartsFromTheBeginningAndUsesTheItemsOnlyRecovery() {
+        var snapshots = 0
+        var preparations = 0
+        var recoveries = 0
+        val failing = object : CustomMealScreen by screen {
+            override fun recover(goal: String, error: String): Boolean { recoveries++; return true }
+            override fun snapshot(meal: String): DiarySnapshot {
+                if (++snapshots == 1) throw DiaryDateFailure(LocalDate.now())
+                return screen.snapshot(meal)
+            }
+            override fun createCustom(meal: String, item: JSONObject, onContext: (String) -> Unit): String {
+                preparations++; throw IllegalArgumentException("wrong tab")
+            }
+        }
+        try { CustomMealEngine(store, failing, pause = {}).log(plan()); fail() } catch (_: IllegalArgumentException) { }
+        assertEquals(2, snapshots); assertEquals(1, preparations); assertEquals(1, recoveries); assertEquals(0, screen.saves)
+    }
+    @Test fun failedSnapshotRecoveryStillAllowsAnIncompleteSnapshotButNotAWrongDate() {
+        var recoveries = 0
+        val failing = object : CustomMealScreen by screen {
+            override fun recover(goal: String, error: String): Boolean { recoveries++; return false }
+            override fun snapshot(meal: String): DiarySnapshot = throw IllegalArgumentException("slow diary")
+        }
+        assertEquals("uncertain", CustomMealEngine(store, failing, pause = {}).log(plan()).getString("status"))
+        assertEquals(1, recoveries); assertEquals(1, screen.saves)
+    }
+    @Test fun saveFailureAndReadbackNeverInvokeRecoveryOrRepeatSave() {
+        for (failSave in listOf(true, false)) {
+            val localStore = Store()
+            val base = Screen(localStore)
+            var recoveries = 0
+            val failing = object : CustomMealScreen by base {
+                override fun recover(goal: String, error: String): Boolean { recoveries++; return true }
+                override fun save(preview: String, stamp: String, context: String, beforeDiarySave: () -> Unit) {
+                    beforeDiarySave()
+                    base.save(preview, stamp, context)
+                    if (failSave) throw IllegalArgumentException("save failed")
+                }
+                override fun snapshot(meal: String): DiarySnapshot {
+                    if (base.saves > 0) throw IllegalArgumentException("readback failed")
+                    return base.snapshot(meal)
+                }
+            }
+            try {
+                assertEquals("uncertain", CustomMealEngine(localStore, failing, pause = {}).log(plan()).getString("status"))
+                assertFalse(failSave)
+            } catch (_: IllegalArgumentException) { assertTrue(failSave) }
+            assertEquals(0, recoveries); assertEquals(1, base.saves)
+        }
+    }
+    @Test fun aFailureAfterTheProductWasCreatedNeverRecoversOrCreatesAgain() {
+        var attempts = 0
+        var recoveries = 0
+        val late = object : CustomMealScreen by screen {
+            override fun commitStarted() = true
+            override fun recover(goal: String, error: String): Boolean { recoveries++; return true }
+            override fun createCustom(meal: String, item: JSONObject, onContext: (String) -> Unit): String {
+                attempts++; throw ScreenTimeout("portion screen")
+            }
+        }
+        try { CustomMealEngine(store, late, pause = {}).log(plan()); fail() } catch (_: PreCommitFailure) { }
+        assertEquals(1, attempts); assertEquals(0, recoveries); assertEquals(0, screen.saves)
+    }
+    @Test fun theScreenLeaseIsRenewedBetweenRecoveryAndTheRetry() {
+        val events = mutableListOf<String>()
+        val recovering = object : CustomMealScreen by screen {
+            override fun renewExecutionScreen() { events += "renew" }
+            override fun recover(goal: String, error: String): Boolean { events += "recover"; return true }
+            override fun createCustom(meal: String, item: JSONObject, onContext: (String) -> Unit): String {
+                events += "create"
+                if (events.count { it == "create" } == 1) throw IllegalArgumentException("popup")
+                return screen.createCustom(meal, item, onContext)
+            }
+        }
+        CustomMealEngine(store, recovering, pause = {}).log(plan())
+        assertEquals(listOf("renew", "create", "recover", "renew", "create"), events)
+    }
+    @Test fun refusalsAndInterruptionsNeverRecover() {
+        for (error in listOf(NutritionMismatch("wrong"), TodayOnlyRefusal("past"), MealRefusal("ambiguous"), InterruptedException("cancelled"),
+            IllegalArgumentException("wrapped", InterruptedException("cancelled")))) {
+            var recoveries = 0
+            val failing = object : CustomMealScreen by screen {
+                override fun recover(goal: String, message: String): Boolean { recoveries++; return true }
+                override fun createCustom(meal: String, item: JSONObject, onContext: (String) -> Unit): String = throw error
+            }
+            try { CustomMealEngine(store, failing, pause = {}).log(plan()); fail() } catch (_: Exception) { }
+            assertEquals(0, recoveries); assertEquals(0, screen.saves)
+        }
     }
     @Test fun renewsScreenBeforeEveryDiaryItemIncludingSeparateCards() {
         var renewals = 0

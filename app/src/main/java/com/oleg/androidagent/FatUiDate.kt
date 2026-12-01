@@ -1,33 +1,63 @@
 package com.oleg.androidagent
 
 import java.time.LocalDate
+import java.time.Month
+import java.time.DayOfWeek
+import java.time.format.TextStyle
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /** Compare a visible FatSecret date with the wanted day, including the year when FatSecret displays it. */
 object FatUiDate {
-    private val formats = listOf("EEEE, MMM d", "EEE, MMM d", "EEEE, d MMM", "EEE, d MMM", "EEEE, d MMMM",
-        "MMM d", "d MMM", "d MMMM", "MMM d, yyyy", "d MMM yyyy", "d MMMM yyyy", "EEEE, MMM d, yyyy", "EEEE, d MMM yyyy",
-        "EEEE, MMMM d", "EEE, MMMM d", "EEE, d MMMM", "MMMM d", "MMMM d, yyyy", "EEE, MMM d, yyyy", "EEE, d MMM yyyy",
-        "EEEE, MMMM d, yyyy", "EEEE, d MMMM yyyy")
     private val todayWords = setOf("today", "сегодня")
     private val yesterdayWords = setOf("yesterday", "вчера")
-    // FatSecret zero-pads some days («дек. 01»), so digit runs are compared as numbers.
-    private fun normalized(value: String) =
-        value.lowercase(Locale.ROOT).replace(Regex("(?<![0-9])0+(?=[0-9])"), "").filter { it.isLetterOrDigit() }
-    private fun numbers(value: String) = Regex("[0-9]+").findAll(value).map { it.value.trimStart('0') }.toList()
+    private fun normalized(value: String) = value.lowercase(Locale.ROOT).filter { it.isLetterOrDigit() }
     private fun languages(locale: Locale) = setOf(locale, Locale.ENGLISH, Locale.forLanguageTag("ru"))
+    private val styles = listOf(TextStyle.FULL, TextStyle.FULL_STANDALONE, TextStyle.SHORT, TextStyle.SHORT_STANDALONE)
+    private data class Names(val months: Map<String, Set<Int>>, val weekdays: Map<String, Set<Int>>)
+    private val names = java.util.concurrent.ConcurrentHashMap<Locale, Names>()
+    private fun names(locale: Locale): Names = names.getOrPut(locale) {
+        val months = mutableMapOf<String, MutableSet<Int>>()
+        val weekdays = mutableMapOf<String, MutableSet<Int>>()
+        for (language in languages(locale)) for (style in styles) {
+            for (month in Month.values()) {
+                val name = normalized(month.getDisplayName(style, language))
+                months.getOrPut(name) { mutableSetOf() }.add(month.value)
+                for (length in 3 until name.length) months.getOrPut(name.take(length)) { mutableSetOf() }.add(month.value)
+            }
+            for (day in DayOfWeek.values()) weekdays.getOrPut(normalized(day.getDisplayName(style, language))) { mutableSetOf() }.add(day.value)
+        }
+        Names(months, weekdays)
+    }
     /** A formatted date only; relative words never match here. */
     fun matches(value: String, date: LocalDate, locale: Locale = Locale.getDefault()): Boolean {
-        val text = normalized(value)
-        if (text.isBlank()) return false
-        val numbers = numbers(value)
-        return languages(locale).any { language ->
-            formats.any {
-                val formatted = date.format(DateTimeFormatter.ofPattern(it, language))
-                normalized(formatted) == text && numbers(formatted) == numbers
+        val tokens = Regex("\\p{L}+|\\p{N}+").findAll(value.lowercase(Locale.ROOT)).map { it.value }.toList()
+        val names = names(locale)
+        var days = 0
+        var years = 0
+        var months = 0
+        var weekdays = 0
+        for ((index, token) in tokens.withIndex()) {
+            if (token.all { it in '0'..'9' }) {
+                when (token.length) {
+                    1, 2 -> if (++days > 1 || token.toInt() != date.dayOfMonth) return false
+                    4 -> if (++years > 1 || token.toInt() != date.year) return false
+                    else -> return false
+                }
+            } else if (token in setOf("г", "года")) {
+                val previous = tokens.getOrNull(index - 1).orEmpty()
+                if (previous.length != 4 || !previous.all { it in '0'..'9' }) return false
+            } else {
+                val month = names.months[token]
+                val weekday = names.weekdays[token]
+                if (month != null) {
+                    if (month.size != 1 || month.single() != date.monthValue || ++months > 1) return false
+                } else if (weekday != null) {
+                    if (weekday.size != 1 || weekday.single() != date.dayOfWeek.value || ++weekdays > 1) return false
+                } else return false
             }
         }
+        return days == 1 && months == 1
     }
     /** The diary header: today reads only Today/Сегодня; a past day reads Yesterday/Вчера (yesterday only) or its date. */
     fun matchesHeader(value: String, date: LocalDate, today: LocalDate = LocalDate.now(), locale: Locale = Locale.getDefault()): Boolean {

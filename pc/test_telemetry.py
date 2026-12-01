@@ -19,6 +19,12 @@ def lines(path):
 
 
 class SanitizerTest(unittest.TestCase):
+    def test_recovery_stage_preserves_its_result(self):
+        for ok in (True, False):
+            event = telemetry.sanitize({"type": "stage", "ok": ok, "flags": {"stage": "recover"}}, "phone")
+            self.assertEqual(event["flags"], {"stage": "recover"})
+            self.assertIs(event["ok"], ok)
+
     def test_drops_text_fields_tokens_and_urls(self):
         event = telemetry.sanitize({
             "type": "request_outcome", "ok": False, "food": "борщ 300 г", "text": "съел борщ", "transcript": "x", "macros": {"kcal": 1},

@@ -29,6 +29,7 @@ class AgentCommands(
         }
     }
     init {
+        ui?.recoveryAdviser = if (config.optBoolean("pc_consent")) ({ body -> PcBrain(config, client, store).look(body) }) else null
         if (config.optBoolean("pc_consent")) ui?.candidateResolver = { item, rows, saved ->
             PcBrain(config, client, store).resolveFood(item, rows, saved)
         }

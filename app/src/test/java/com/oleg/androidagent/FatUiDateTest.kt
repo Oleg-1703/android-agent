@@ -6,6 +6,33 @@ import java.time.LocalDate
 import java.util.Locale
 
 class FatUiDateTest {
+    @Test fun everyDayInTwoYearsMatchesItsFieldsAcrossRussianAndEnglishPatterns() {
+        val patterns = listOf("EEEE, MMM dd", "EEEE, dd MMM", "EEE, d MMMM", "MMMM d, yyyy", "EEEE, d MMM yyyy", "d LLLL yyyy")
+        for (locale in listOf(Locale.ENGLISH, Locale.forLanguageTag("ru"))) {
+            var date = LocalDate.of(2026, 1, 1)
+            while (date.year <= 2027) {
+                for (pattern in patterns) {
+                    val text = date.format(java.time.format.DateTimeFormatter.ofPattern(pattern, locale))
+                    assertTrue("$text / $date", FatUiDate.matches(text, date, locale))
+                    for (other in listOf(date.minusDays(1), date.plusDays(1), date.minusMonths(1)))
+                        assertFalse("$text / $other", FatUiDate.matches(text, other, locale))
+                    if ('y' in pattern) assertFalse(text, FatUiDate.matches(text, date.minusYears(1), locale))
+                }
+                date = date.plusDays(1)
+            }
+        }
+    }
+    @Test fun liveRussianAbbreviationUsesTheMonthAndWeekdayMeaning() {
+        val date = LocalDate.of(2026, 12, 1)
+        for (text in listOf("вторник, дек. 01", "01 декабря 2026 г.", "декаб 01 2026 года", "Dec/01"))
+            assertTrue(text, FatUiDate.matches(text, date, Locale.ENGLISH))
+        for (text in listOf("ноя. 01", "среда, дек. 01", "Dec 01 01", "Dec 01 2026 2026", "Dec 01 г", "Dec 01 2026 г года",
+            "Dec 001", "Dec 01 extra", "Dec Dec 01", "Tue Tue Dec 01", "Dec 01 ³", "Dec 01 ٣"))
+            assertFalse(text, FatUiDate.matches(text, date, Locale.ENGLISH))
+        assertTrue(FatUiDate.matches("mardi, 01 décembre 2026", date, Locale.FRENCH))
+        assertTrue(FatUiDate.matches("сент. 01", LocalDate.of(2026, 9, 1), Locale.ENGLISH))
+    }
+
     @Test fun acceptsObservedEnglishAndRussianDateLabels() {
         val day = LocalDate.of(2026, 11, 15)
         assertTrue(FatUiDate.matches("Sunday, Nov 15", day, Locale.ENGLISH))
