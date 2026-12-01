@@ -65,4 +65,35 @@ class DiaryVerificationTest {
         assertTrue(draft.verified(before, after))
         assertFalse(draft.verified(before, after.copy(entries = after.entries + banana)))
     }
+
+    @Test fun fractionGramsAndLiveDiaryAreVerified() {
+        for ((text, expected) in listOf("203 1/2 г" to "203.5", "1/2 г" to "0.5", "1 3/4 g" to "1.75",
+            "203½ г" to "203.5", "½ г" to "0.5", "203\u00a01/2\u202fг" to "203.5",
+            "1\u20093/4 g" to "1.75", "⅝ g" to "0.625", "1\u2009234,5 г" to "1234.5")) {
+            assertEquals(text, 0, expected.toBigDecimal().compareTo(DiaryVerification.grams(text)))
+        }
+        val livePreview = "Approved: 203.5 g\n645 (26%) ккал; Б 0, Ж 0, У 0"
+        val row = DiaryEntry("Renamed", "203 1/2 г", "645")
+        fun live(portion: String, calories: String = "645") = DiaryVerification.addedExactly(before,
+            before.copy(entries = listOf(old, row.copy(portion = portion, calories = calories))), livePreview)
+        assertTrue(live(row.portion))
+        assertTrue(live("203 г", "646"))
+        assertTrue(live("204 г"))
+        assertFalse(live("204.01 г"))
+        assertFalse(live("203 1/2 г", "646.01"))
+        val saved = SavedMealDraft("Saved", listOf(SavedIngredient("Meal", "203.5")), "645", "0", "0", "0")
+        assertTrue(saved.verified(before, before.copy(entries = listOf(old, row))))
+        assertTrue(saved.verified(before, before.copy(entries = listOf(old, row.copy(portion = "204 г")))))
+        assertFalse(saved.verified(before, before.copy(entries = listOf(old, row.copy(portion = "204.01 г")))))
+        assertEquals("407", FoodSearch.grams(org.json.JSONObject().put("count", "2"), "1 порция (203 1/2 г)"))
+        assertEquals("203.5", FoodSearch.grams(org.json.JSONObject(), "203½ г"))
+    }
+    @Test fun malformedFractionsNeverYieldTheirDenominator() {
+        for (text in listOf("203 1/0 г", "1/0 g", "203 1/x2 г", "1//2 г", "1 / 2 г", "203 1/2/3 г",
+            "203 1/2x г", "-1/2 г", "203-1/2 г", "203 1/2 г, 1 g")) {
+            assertNull(text, DiaryVerification.grams(text))
+            try { FoodSearch.grams(org.json.JSONObject(), text); fail(text) } catch (_: MealRefusal) {}
+        }
+        assertNull(DiaryVerification.added(before, before.copy(entries = listOf(old.copy(portion = "200 1/4 г")))))
+    }
 }

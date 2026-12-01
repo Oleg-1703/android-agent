@@ -1281,8 +1281,8 @@ class FatUi(private val context: Context, private val beforeCustomCommit: () -> 
             val portion = row.findAccessibilityNodeInfosByViewId(prefix + "sub_title_portion_description").single().text.toString().trim()
             val approved = expectedPreview.substringBefore('\n')
             val approvedName = approved.substringBeforeLast(": ")
-            val approvedGrams = approved.substringAfterLast(": ").substringBefore(' ')
-            require(name == approvedName && Regex("^" + Regex.escape(approvedGrams) + "\\s*[gг](?:\\s|$)").containsMatchIn(portion)) {
+            val approvedGrams = requireNotNull(DiaryVerification.grams(approved.substringAfterLast(": ")))
+            require(name == approvedName && DiaryVerification.gramsMatch(portion, approvedGrams)) {
                 "Выбранная порция отличается от подтверждённой. Сохранение остановлено."
             }
             val commit = nodes("multi_add_save_section_holder")

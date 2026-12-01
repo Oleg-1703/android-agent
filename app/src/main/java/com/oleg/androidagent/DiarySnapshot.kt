@@ -20,10 +20,29 @@ data class DiarySnapshot(val date: String, val meal: String, val entries: List<D
 object DiaryVerification {
     private const val NUMBER = "[0-9]+(?:[ \\u00a0\\u202f][0-9]{3})*(?:[.,][0-9]+)?"
     private fun number(value: String) = value.replace(Regex("[\\s\\p{Zs}]"), "").replace(',', '.').toBigDecimalOrNull()
+    private val vulgar = mapOf('¼' to "1/4", '½' to "1/2", '¾' to "3/4", '⅐' to "1/7",
+        '⅑' to "1/9", '⅒' to "1/10", '⅓' to "1/3", '⅔' to "2/3", '⅕' to "1/5", '⅖' to "2/5",
+        '⅗' to "3/5", '⅘' to "4/5", '⅙' to "1/6", '⅚' to "5/6", '⅛' to "1/8", '⅜' to "3/8",
+        '⅝' to "5/8", '⅞' to "7/8", '↉' to "0/3")
     fun grams(value: String): java.math.BigDecimal? {
-        val matches = Regex("(?<![\\p{L}\\p{N}.,+\\-])($NUMBER)[\\s\\p{Zs}]*[gг](?![\\p{L}\\p{N}])", RegexOption.IGNORE_CASE).findAll(value).toList()
-        return matches.singleOrNull()?.groupValues?.get(1)?.let(::number)
+        val normalized = value.map { vulgar[it]?.let { fraction -> " $fraction" } ?: it.toString() }.joinToString("")
+        val matches = Regex("(?<![\\p{L}\\p{N}.,+\\-/])([0-9](?:[0-9./\\s\\p{Zs}]|,(?=[0-9]))*)[gг](?![\\p{L}\\p{N}])", RegexOption.IGNORE_CASE)
+            .findAll(normalized).toList()
+        val match = matches.singleOrNull() ?: return null
+        // Reject a suffix of a malformed fraction instead of reading its denominator.
+        if (normalized.substring(0, match.range.first).trimEnd().lastOrNull()?.let { it.isDigit() || it in "/+-" } == true) return null
+        val token = match.groupValues[1].trim().replace(Regex("[\\s\\p{Zs}]+"), " ")
+        val fraction = Regex("(?:([0-9]+) )?([0-9]+)/([0-9]+)").matchEntire(token)
+        if (fraction != null) {
+            val denominator = fraction.groupValues[3].toBigDecimal()
+            if (denominator.signum() == 0) return null
+            return (fraction.groupValues[1].toBigDecimalOrNull() ?: java.math.BigDecimal.ZERO) +
+                fraction.groupValues[2].toBigDecimal().divide(denominator, java.math.MathContext.DECIMAL128)
+        }
+        return if (Regex(NUMBER).matches(token)) number(token) else null
     }
+    fun gramsMatch(value: String, approved: java.math.BigDecimal): Boolean =
+        grams(value)?.let { (it - approved).abs() <= java.math.BigDecimal("0.5") } ?: false
     fun calories(value: String): java.math.BigDecimal? = Regex("^[\\s\\p{Zs}]*($NUMBER)[\\s\\p{Zs}]*(?:\\([0-9]+%\\))?[\\s\\p{Zs}]*(?:ккал|kcal)?[\\s\\p{Zs}]*$", RegexOption.IGNORE_CASE)
         .matchEntire(value)?.groupValues?.get(1)?.let(::number)
 
@@ -51,7 +70,7 @@ object DiaryVerification {
         val approvedGrams = grams(lines.firstOrNull()?.substringAfterLast(':') ?: return false) ?: return false
         val approvedCalories = calories(lines.getOrNull(1)?.substringBefore(';') ?: return false) ?: return false
         val actualCalories = calories(row.calories) ?: return false
-        return grams(row.portion)?.compareTo(approvedGrams) == 0 && (actualCalories - approvedCalories).abs() <= java.math.BigDecimal.ONE
+        return gramsMatch(row.portion, approvedGrams) && (actualCalories - approvedCalories).abs() <= java.math.BigDecimal.ONE
     }
 }
 

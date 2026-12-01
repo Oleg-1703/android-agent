@@ -22,10 +22,8 @@ object FoodSearch {
     }
     fun grams(item: JSONObject, detail: String): String {
         item.optString("grams").takeIf { it.isNotBlank() }?.let { return it }
-        val mass = Regex("([0-9]+(?:[.,][0-9]+)?)[\\s\\p{Zs}]*[gг]\\b", RegexOption.IGNORE_CASE)
-            .findAll(detail).toList()
-        if (mass.size != 1) throw MealRefusal("В карточке не удалось однозначно прочитать вес порции.")
-        val baseGrams = mass.single().groupValues[1].replace(',', '.').toBigDecimal()
+        val baseGrams = DiaryVerification.grams(detail)
+            ?: throw MealRefusal("В карточке не удалось однозначно прочитать вес порции.")
         val amount = item.optString("count", "1").toBigDecimal()
         val units = if (item.optString("unit", "servings") == "pieces") {
             val count = Regex("^([0-9]+(?:[.,][0-9]+)?)\\s*[\\p{L}]").find(detail.trim())
@@ -55,7 +53,7 @@ data class SavedMealDraft(val name: String, val entries: List<SavedIngredient>, 
             val index = remaining.indexOfFirst { row ->
                 val nativePortion = expected.portion.substringBefore(',').trim().lowercase().replace(Regex("[\\s\\p{Zs}]+"), " ")
                 val shownPortion = row.portion.trim().lowercase().replace(Regex("[\\s\\p{Zs}]+"), " ")
-                DiaryVerification.grams(row.portion)?.compareTo(expected.grams.toBigDecimal()) == 0 ||
+                DiaryVerification.gramsMatch(row.portion, expected.grams.toBigDecimal()) ||
                     (FoodSearch.words(row.name) == FoodSearch.words(expected.name) && nativePortion.isNotBlank() && shownPortion == nativePortion)
             }
             if (index < 0) return false
