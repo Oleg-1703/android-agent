@@ -1268,9 +1268,16 @@ def main():
     if not re.fullmatch(r"[A-Za-z0-9_-]{32,200}", config["pairing_token"]):
         parser.error("Invalid pairing token")
     cli = shutil.which("claude") or str(Path.home() / ".local/bin/claude.exe")
-    auth = subprocess.run([cli, "auth", "status"], capture_output=True, text=True, env=child_env(), timeout=15,
-                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    if auth.returncode or json.loads(auth.stdout).get("authMethod") != "claude.ai":
+    def subscription_login(command):
+        try:
+            auth = subprocess.run(command, capture_output=True, text=True, env=child_env(), timeout=30,
+                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            return not auth.returncode and json.loads(auth.stdout).get("authMethod") == "claude.ai"
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            return False
+    # An expired Windows login must not stop the bot: calls fall back to the WSL login (run_in_wsl).
+    if not subscription_login([cli, "auth", "status"]) and not (
+            os.name == "nt" and subscription_login(["wsl.exe", "-e", "bash", "-c", 'exec "$HOME/.local/bin/claude" auth status'])):
         parser.error("Sign in to Claude Code with your subscription. API authentication is disabled.")
     cwd = args.config.parent / "empty-workspace"
     cwd.mkdir(exist_ok=True)
