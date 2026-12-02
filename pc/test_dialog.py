@@ -132,13 +132,14 @@ class Store(unittest.TestCase):
         self.assertEqual(len(list((self.dir / "thread-images").iterdir())), 2)
         self.assertEqual(threads.draft(thread), {"items": []})
 
-    def test_closing_deletes_images_and_the_draft(self):
+    def test_closing_keeps_images_and_drops_the_draft(self):
         threads = self.store()
         thread = threads.open_thread(1000)
         threads.add_turn(thread, "user", "обед", "", [image()], now=1001)
         threads.set_draft(thread, {"items": []})
         threads.close(thread, "prepared", now=1002, job="j", meal={"meal": "lunch", "items": []})
-        self.assertEqual(list((self.dir / "thread-images").iterdir()), [])
+        self.assertEqual(len(list((self.dir / "thread-images").iterdir())), 1)
+        self.assertEqual(threads.earlier_turns(1003)[0]["images"][0]["data"], PNG)
         self.assertIsNone(threads.draft(thread))
         self.assertNotEqual(threads.open_thread(1003), thread)
 
@@ -151,7 +152,8 @@ class Store(unittest.TestCase):
         thread = threads.open_thread(1003)
         threads.set_draft(thread, {"items": []})
         self.assertTrue(threads.cancel(1004))
-        self.assertEqual(list((self.dir / "thread-images").iterdir()), [])
+        self.assertEqual(len(list((self.dir / "thread-images").iterdir())), 1)
+        self.assertEqual(threads.earlier_turns(1005)[0]["text"], "обед")
         self.assertIsNone(threads.draft(threads.open_thread(1005)))
 
     def test_idle_thread_expires_after_three_hours(self):
@@ -162,7 +164,7 @@ class Store(unittest.TestCase):
         fresh = threads.open_thread(1000 + 3 * 3600 + 1)
         self.assertNotEqual(fresh, thread)
         self.assertEqual(threads.turns(fresh), [])
-        self.assertEqual(list((self.dir / "thread-images").iterdir()), [])
+        self.assertEqual(len(list((self.dir / "thread-images").iterdir())), 1)
 
     def test_cleanup_removes_images_after_24_hours_and_stray_files(self):
         threads = self.store()
@@ -339,6 +341,30 @@ class Prompt(unittest.TestCase):
         self.assertNotIn("фото №11", prompt)
         self.assertIn("Текущий черновик: нет.", prompt)
 
+    def test_earlier_images_share_numbering_and_cap_with_the_open_dialog(self):
+        earlier = self.turn("user", "этикетка", 8)
+        opened = self.turn("user", "текущий обед", 3)
+        newest = self.turn("user", "новое", 1)
+        for number, photo in enumerate(earlier["images"] + opened["images"] + newest["images"]):
+            photo["data"] = str(number)
+        prompt, images = brain.build_prompt("2026-11-20", 2000, [], [opened], None, newest,
+                                            earlier=[earlier, self.turn("bot", "отменено")])
+        self.assertEqual([photo["data"] for photo in images], [str(i) for i in range(2, 12)])
+        self.assertEqual(prompt.count("не приложено"), 2)
+        for number in range(1, 11):
+            self.assertEqual(prompt.count(f"фото №{number}]") + prompt.count(f"фото №{number},"), 1)
+        self.assertLess(prompt.index("этикетка"), prompt.index("Бот (ты): отменено"))
+        self.assertLess(prompt.index("Бот (ты): отменено"), prompt.index("Открытый диалог"))
+
+    def test_earlier_turn_text_and_voice_are_bounded_but_images_still_numbered(self):
+        earlier = {**self.turn("user", "x" * 5000, 1), "voice": "y" * 5000}
+        prompt, images = brain.build_prompt("2026-11-20", 2000, [], [], None, self.turn("user", "дальше"), earlier=[earlier])
+        self.assertIn("x" * 4000 + " [фото №1]", prompt)
+        self.assertNotIn("x" * 4001, prompt)
+        self.assertNotIn("y" * 5000, prompt)
+        self.assertEqual(images, earlier["images"])
+        self.assertIn("Never ask him to resend", brain.build_system(False))
+
     def test_duplicate_needs_same_type_half_the_items_and_three_hours(self):
         plan_ = plan(item("Курица", "1", "label"), item("Рис", "1", "label"))
         row = {"closed": 1000, "meal": "lunch", "state": "written", "items": [{"query": "курица!"}]}
@@ -382,6 +408,33 @@ class ServerFlow(unittest.TestCase):
         with self.server.jobs.connection() as db:
             db.execute("INSERT OR REPLACE INTO jobs VALUES (?,?,?,?)", (key, key, result["status"], json.dumps(result, ensure_ascii=False)))
         return result
+
+    def test_model_drop_keeps_label_and_cancel_turns_in_the_next_request(self):
+        self.answers.append(self.estimates())
+        self.send("творог неверно рассчитан", images=[image()])
+        old = self.server.threads.open_thread()
+        self.answers.append({"kind": "drop", "reply": "Черновик отменён", "meal": None})
+        self.send("нужно исправить прошлую запись")
+        self.assertIsNone(self.server.threads.draft(old))
+        self.answers.append({"kind": "chat", "reply": "Вижу этикетку", "meal": None})
+        self.send("исправь на актуальное БЖУ творога")
+        call = self.calls[-1]
+        self.assertEqual(call["images"][0]["data"], PNG)
+        self.assertEqual(len(call["images"]), 1)
+        for text in ("Earlier in this chat (last 3 h, oldest first):", "творог неверно рассчитан [фото №1]",
+                     "нужно исправить прошлую запись", "Бот (ты): Черновик отменён"):
+            self.assertIn(text, call["prompt"])
+        self.assertIn("Текущий черновик: нет.", call["prompt"])
+
+    def test_label_from_a_thread_closed_over_three_hours_ago_is_not_attached(self):
+        now = brain.time.time()
+        old = self.server.threads.open_thread(now - 4 * 3600)
+        self.server.threads.add_turn(old, "user", "старая этикетка", images=[image()], now=now - 4 * 3600)
+        self.server.threads.close(old, "cancelled", now=now - 3 * 3600 - 1)
+        self.answers.append({"kind": "chat", "reply": "Что исправить?", "meal": None})
+        self.send("исправь творог")
+        self.assertEqual(self.calls[-1]["images"], [])
+        self.assertNotIn("старая этикетка", self.calls[-1]["prompt"])
 
     def recorded(self, *, age=60, state="complete", meal="lunch", date=None, unchanged_source="user", preview="Обед: еда: 83 g\n115 (5%) ккал; Б 5, Ж 5, У 5"):
         now = brain.time.time()
@@ -807,6 +860,9 @@ class ServerFlow(unittest.TestCase):
         self.assertFalse(self.server.threads.cancel())
         self.answers.append({"kind": "chat", "reply": "Что записать?", "meal": None})
         self.assertEqual(self.send("ок")["message"], "Что записать?")
+        self.assertEqual(self.calls[-1]["images"][0]["data"], PNG)
+        self.assertIn("Earlier in this chat (last 3 h, oldest first):", self.calls[-1]["prompt"])
+        self.assertIn("Текущий черновик: нет.", self.calls[-1]["prompt"])
 
     def test_confirm_words(self):
         for word in ("ок", "ОК.", "✅ Записать", "Окей!", "ok", "да", "Всё верно", "все верно", "подтверждаю", "запиши"):

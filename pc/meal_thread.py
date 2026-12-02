@@ -1,8 +1,6 @@
-"""Local store of the OPEN meal thread: every turn since the last closed meal, with the user's images and the draft.
+"""Local meal threads with continuous chat history and images retained for 24 hours.
 
-The thread is the model's whole context for the next message. Code owns its lifecycle: it closes when the meal is
-handed to the executor (prepared), logged, uncertain, cancelled or idle for 3 hours. Nothing here is logged or sent
-anywhere; images live only under the brain working directory and are deleted when the thread closes or after 24 h.
+Closing a thread drops its draft, while recent closed threads remain available as model context.
 """
 from __future__ import annotations
 
@@ -58,10 +56,6 @@ class MealThreads:
             return db.execute("INSERT INTO threads (opened, state) VALUES (?, 'open')", (now,)).lastrowid
 
     def _close(self, db, thread, state, now, job=None, meal=None):
-        for (raw,) in db.execute("SELECT images FROM turns WHERE thread=?", (thread,)).fetchall():
-            for name in json.loads(raw):
-                (self.image_dir / name).unlink(missing_ok=True)
-        db.execute("UPDATE turns SET images='[]' WHERE thread=?", (thread,))
         user_turns = db.execute("SELECT count(*) FROM turns WHERE thread=? AND role='user'", (thread,)).fetchone()[0]
         telemetry.emit("thread_close", thread=thread, flags={"reason": state}, n={"user_turns": user_turns})
         db.execute("UPDATE threads SET state=?, closed=?, draft=NULL, job=?, meal=? WHERE id=?",
@@ -72,7 +66,7 @@ class MealThreads:
             self._close(db, thread, state, time.time() if now is None else now, job, meal)
 
     def cancel(self, now=None):
-        """Close the open thread (draft and images dropped). True when a draft was waiting."""
+        """Drop the open draft, preserving chat history. True when a draft was waiting."""
         with self.lock, self.connection() as db:
             row = db.execute("SELECT id, draft FROM threads WHERE state='open' ORDER BY id DESC LIMIT 1").fetchone()
             if not row:
@@ -96,6 +90,18 @@ class MealThreads:
         """Ordered turns: {role, ts, text, voice, images: [{'media_type', 'data'}]}."""
         with self.connection() as db:
             rows = db.execute("SELECT role, ts, text, voice, images FROM turns WHERE thread=? ORDER BY id", (thread,)).fetchall()
+        return self._read_turns(rows)
+
+    def earlier_turns(self, now=None):
+        """Turns of all threads closed in the last 3 h, oldest first, excluding the open dialog."""
+        now = time.time() if now is None else now
+        with self.connection() as db:
+            rows = db.execute("SELECT t.role, t.ts, t.text, t.voice, t.images FROM turns t "
+                              "JOIN threads h ON h.id=t.thread WHERE h.state!='open' AND h.closed>=? "
+                              "ORDER BY t.ts, t.id", (now - IDLE_SECONDS,)).fetchall()
+        return self._read_turns(rows)
+
+    def _read_turns(self, rows):
         out = []
         for role, ts, text, voice, raw in rows:
             images = []

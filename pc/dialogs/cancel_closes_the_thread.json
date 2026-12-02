@@ -1,6 +1,6 @@
 {
  "name": "cancel_closes_the_thread",
- "about": "cancel drops the draft; a later 'ок' is not a confirmation",
+ "about": "cancel drops the draft but keeps chat history; a later 'ок' is not a confirmation",
  "images": {
   "x": "1"
  },
@@ -63,14 +63,21 @@
    "text": "ок",
    "model": {
     "kind": "chat",
-    "reply": "Нечего записывать. Что ты ел?",
+    "reply": "Черновик отменён. Для записи предложу его заново.",
     "meal": null
    },
    "expect": {
     "outcome": "reply",
     "model_called": true,
+    "model_images": 1,
+    "prompt_contains": [
+     "Курица",
+     "Earlier in this chat (last 3 h, oldest first):",
+     "фото №1",
+     "Текущий черновик: нет."
+    ],
     "prompt_lacks": [
-     "Курица"
+     "Текущий черновик (показан пользователю"
     ]
    }
   }

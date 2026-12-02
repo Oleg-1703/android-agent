@@ -1,6 +1,6 @@
 {
  "name": "idle_thread_expires",
- "about": "a draft idle for more than 3 hours is closed; 'ок' goes to the model",
+ "about": "an idle draft closes but its recently closed thread remains context; 'ок' goes to the model",
  "images": {
   "x": "1"
  },
@@ -62,8 +62,15 @@
    "expect": {
     "outcome": "reply",
     "model_called": true,
+    "model_images": 1,
+    "prompt_contains": [
+     "Курица",
+     "Earlier in this chat (last 3 h, oldest first):",
+     "фото №1",
+     "Текущий черновик: нет."
+    ],
     "prompt_lacks": [
-     "Курица"
+     "Текущий черновик (показан пользователю"
     ]
    }
   }

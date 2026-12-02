@@ -146,12 +146,13 @@ THREAD_SCHEMA = {
     }, "required": ["kind", "reply", "meal"],
 }
 
-THREAD_SYSTEM = """You are the meal assistant of one person in a Telegram chat. You receive the whole open dialog about the
-CURRENT meal (his messages, voice transcripts, all photos, your earlier replies, the current draft), then his new message.
+THREAD_SYSTEM = """You are the meal assistant of one person in a Telegram chat. You receive earlier chat from threads closed
+in the last 3 hours and the whole open dialog about the CURRENT meal (his messages, voice transcripts, photos, your earlier
+replies, the current draft), then his new message.
 Think like a sensible human nutrition assistant: use everything he said and showed in this dialog, together. Return JSON:
 {"kind": "chat"|"meal"|"drop", "reply": Russian text, "meal": plan|null}.
 - kind="drop": he rejects or abandons the current draft/meal without a replacement ("не надо", "не записывай", "забудь").
-  The program closes the dialog; nothing is written. reply = a short Russian confirmation; meal=null.
+  The program drops the draft, preserving chat history; nothing is written. reply = a short Russian confirmation; meal=null.
 - kind="meal": meal = the FULL proposed meal for this whole dialog (all items, with every correction applied; unchanged
   draft items copied exactly: query, grams, nutrition; an item with source='web' is returned as source='estimate', the
   server restores its verified facts). reply may be empty. You never write to the diary and never claim that something
@@ -165,6 +166,9 @@ Think like a sensible human nutrition assistant: use everything he said and show
   may not have happened). If he says to continue, retry or repeat ('продолжи', 'повтори') and the latest closed meal is failed
   or uncertain, say so plainly and offer to re-propose it as a draft (for uncertain ask once to confirm that it is not in
   the diary); never answer that the dialog is empty while a recent closed meal exists.
+Facts he sent earlier in this chat (a label photo, macros) stay valid for later messages; when he says the data was
+already sent, look for it in the earlier chat and the numbered images before asking him again. Never ask him to resend
+something that is in the context.
 When he corrects an already recorded meal (исправь, поправь, пересчитай,
 неверно/неправильно посчитано, ошибка в записи), return the WHOLE recorded meal:
 copy every unchanged item's name/query, grams and nutrition exactly from its recorded
@@ -308,15 +312,15 @@ def _grams(item):
     return f" {item['grams']} г" if item.get("grams") else ""
 
 
-def build_prompt(date, now, closed, turns, draft, new_turn, library=()):
-    """The user message for the model: closed meals, the open dialog with numbered images, the draft, the new message.
+def build_prompt(date, now, closed, turns, draft, new_turn, library=(), earlier=()):
+    """The user message: closed meals, earlier chat, open dialog, draft and new message.
 
     Returns (prompt, images): images are the newest IMAGE_CAP of the dialog in order, numbered 1..n in the prompt."""
-    everything = [image for turn in turns + [new_turn] for image in turn["images"]]
+    everything = [image for turn in list(earlier) + turns + [new_turn] for image in turn["images"]]
     kept = everything[-IMAGE_CAP:]
     first_kept, counter = len(everything) - len(kept), 0
 
-    def line(turn):
+    def line(turn, limit=None):
         nonlocal counter
         names = []
         for _ in turn["images"]:
@@ -325,6 +329,7 @@ def build_prompt(date, now, closed, turns, draft, new_turn, library=()):
         parts = [turn["text"]] if turn["text"] else []
         if turn["voice"]:
             parts.append("[голос, расшифровка: " + turn["voice"] + "]")
+        parts = [" ".join(parts)[:limit]] if parts else []
         if names:
             parts.append("[" + ", ".join(names) + "]")
         who = "Пользователь" if turn["role"] == "user" else "Бот (ты)"
@@ -358,6 +363,9 @@ def build_prompt(date, now, closed, turns, draft, new_turn, library=()):
         out += library_lines(library)
     else:
         out.append("Библиотека сохранённых продуктов: пока пуста.")
+    if earlier:
+        out.append("Earlier in this chat (last 3 h, oldest first):")
+        out += [line(turn, limit=4000) for turn in earlier]
     out.append("Открытый диалог про текущий приём" + (":" if turns else ": пока пусто"))
     out += [line(turn) for turn in turns]
     if draft:
@@ -740,7 +748,8 @@ nutrition or quantities; the executor reads them from the selected card.'''
         closed = threads.closed_meals(now, CLOSED_HOURS, self.job_state, self.jobs.get)
         if draft:
             tele("correction")  # a new message while a draft waits for confirmation
-        prompt, images = build_prompt(date, now, closed, threads.turns(thread), draft, new_turn, self.library.all())
+        prompt, images = build_prompt(date, now, closed, threads.turns(thread), draft, new_turn,
+                                      self.library.all(), earlier=threads.earlier_turns(now))
         with self.busy:
             try:
                 answer = parse_meal(prompt, date, self.cli, self.cwd, schema=build_schema(catalog, bool(developer_wake)),
