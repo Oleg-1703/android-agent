@@ -52,12 +52,13 @@ class CustomMealEngineTest {
             val base = Screen(local).also { it.uncertain = uncertain }
             var observations = 0
             val ui = object : CustomMealScreen by base {
-                override fun observeEntry(replace: JSONObject, capture: (JSONObject) -> Unit) {
+                override fun deleteEntry(replace: JSONObject, verified: DiarySnapshot, store: StateStore, capture: (JSONObject, String) -> Unit): Boolean {
                     assertEquals(1, base.saves)
                     assertEquals("", local.get("write_intent"))
                     observations++
                     if (throws) throw java.util.concurrent.TimeoutException("observation")
-                    capture(JSONObject())
+                    capture(JSONObject(), "delete_dialog")
+                    return false
                 }
             }
             val request = plan()
@@ -65,7 +66,7 @@ class CustomMealEngineTest {
                 .put("date", LocalDate.now().toString()).put("meal", "breakfast").put("job", "a".repeat(32)))
             request.put("replaces", replacement)
             val result = CustomMealEngine(local, ui, evidence = { _, error ->
-                if (error is EntryObservation) error("evidence upload failed")
+                if (error is EntryDeletionEvidence) error("evidence upload failed")
             }, pause = {}).log(request)
             assertEquals(if (uncertain) "uncertain" else "complete", result.getString("status"))
             assertEquals(if (replacement && !uncertain) 1 else 0, observations)
@@ -76,12 +77,63 @@ class CustomMealEngineTest {
         var observations = 0
         val ui = object : CustomMealScreen by screen {
             override fun createCustom(meal: String, item: JSONObject, onContext: (String) -> Unit): String = error("failed")
-            override fun observeEntry(replace: JSONObject, capture: (JSONObject) -> Unit) { observations++ }
+            override fun deleteEntry(replace: JSONObject, verified: DiarySnapshot, store: StateStore, capture: (JSONObject, String) -> Unit): Boolean { observations++; return false }
         }
         val request = plan().put("replace", JSONObject().put("name", "Old food").put("grams", "83").put("kcal", "115")
             .put("date", LocalDate.now().toString()).put("meal", "breakfast").put("job", "a".repeat(32)))
         try { CustomMealEngine(store, ui, pause = {}).log(request); fail() } catch (_: Exception) { }
         assertEquals(0, observations)
+    }
+    @Test fun verifiedDeletionResultSurvivesEvidenceFailureAndReceiptReporting() {
+        val ui = object : CustomMealScreen by screen {
+            override fun deleteEntry(replace: JSONObject, verified: DiarySnapshot, store: StateStore, capture: (JSONObject, String) -> Unit): Boolean {
+                assertEquals(1, screen.saves)
+                assertTrue(verified.complete)
+                capture(JSONObject(), "delete_dialog")
+                return true
+            }
+        }
+        val request = plan().put("replace", JSONObject().put("name", "Old food").put("grams", "83").put("kcal", "115")
+            .put("date", LocalDate.now().toString()).put("meal", "breakfast").put("job", "a".repeat(32)))
+        val result = CustomMealEngine(store, ui, evidence = { _, _ -> error("offline") }, pause = {}).log(request)
+        assertEquals("complete", result.getString("status"))
+        assertTrue(result.getBoolean("replace_deleted"))
+        assertTrue(result.getString("notes").contains("Старую запись удалил и сверил по дневнику: Old food."))
+        assertFalse(result.getString("notes").contains("Старую удали:"))
+    }
+    @Test fun replacementMatchingTheNewCardIsNeverDeleted() {
+        var calls = 0
+        val ui = object : CustomMealScreen by screen {
+            override fun deleteEntry(replace: JSONObject, verified: DiarySnapshot, store: StateStore, capture: (JSONObject, String) -> Unit): Boolean { calls++; return false }
+        }
+        val request = plan().put("replace", JSONObject().put("name", "Own food").put("grams", "200").put("kcal", "209")
+            .put("date", LocalDate.now().toString()).put("meal", "breakfast").put("job", "a".repeat(32)))
+        assertFalse(CustomMealEngine(store, ui, pause = {}).log(request).getBoolean("replace_deleted"))
+        assertEquals(0, calls)
+    }
+    @Test fun deletionRestartPathOnlyReadsUnderTheSameOwner() {
+        val request = plan().put("_execution_id", "b".repeat(64)).put("_delete_readback", true)
+            .put("_receipts", org.json.JSONArray().put(JSONObject().put("preview", "new")))
+            .put("replace", JSONObject().put("name", "Old food").put("grams", "83").put("kcal", "115")
+                .put("date", LocalDate.now().toString()).put("meal", "breakfast").put("job", "a".repeat(32)))
+        store.put("delete_intent", "a".repeat(32))
+        store.put("delete_owner", "b".repeat(64))
+        store.put("delete_before", screen.snapshot("breakfast").json().toString())
+        var reads = 0
+        val ui = object : CustomMealScreen by screen {
+            override fun deleteEntry(replace: JSONObject, verified: DiarySnapshot, store: StateStore, capture: (JSONObject, String) -> Unit): Boolean {
+                assertEquals(replace.getString("job"), store.get("delete_intent"))
+                reads++
+                return true
+            }
+        }
+        val engine = CustomMealEngine(store, ui, pause = {})
+        assertTrue(engine.log(request).getBoolean("replace_deleted"))
+        store.put("delete_owner", "c".repeat(64))
+        assertFalse(engine.log(request).getBoolean("replace_deleted"))
+        assertEquals(1, reads)
+        assertEquals(0, screen.saves)
+        assertEquals(0, screen.creations)
     }
     @Test fun prepareRecoveryRetriesTheSameStageExactlyOnceForCustomAndExisting() {
         for (source in listOf("user", "existing")) {

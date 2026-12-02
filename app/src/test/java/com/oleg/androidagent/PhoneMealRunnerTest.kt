@@ -56,6 +56,31 @@ class PhoneMealRunnerTest {
         assertEquals(1, claims)
         assertEquals(1, reports)
     }
+    @Test fun restartAfterDeletionIntentOnlyRequestsReadbackAndCachesIt() {
+        val plan = prepared().getJSONObject("plan").put("_execution_id", id).put("_attempt", 1)
+            .put("replace", JSONObject().put("job", "b".repeat(64)))
+        store.put("unfinished_meal_", JSONObject().put("id", id).put("plan", plan).put("running", true)
+            .put("attempt", 1).put("version", 29).toString())
+        store.put("custom_progress_$id", JSONObject().put("attempt", 1).put("next_index", 1)
+            .put("remaining", org.json.JSONArray()).put("receipts", saved().getJSONArray("receipts"))
+            .put("unverified", org.json.JSONArray()).toString())
+        store.put("delete_owner", id)
+        store.put("delete_intent", "b".repeat(64))
+        var reads = 0
+        val runner = PhoneMealRunner(store, remote) {
+            assertTrue(it.getBoolean("_delete_readback"))
+            assertEquals(0, it.getJSONArray("items").length())
+            reads++
+            saved().put("replace_deleted", true).put("notes", "Старую запись удалил и сверил по дневнику: Old.")
+        }
+        val result = runner.resume(true)!!
+        assertEquals("complete", result.getString("status"))
+        assertTrue(result.getBoolean("replace_deleted"))
+        assertTrue(runner.status(id)!!.getBoolean("replace_deleted"))
+        assertEquals(1, reads)
+        assertEquals(0, claims)
+        assertEquals(1, reports)
+    }
     @Test fun refusedClaimIsFinalAndNeverWrites() {
         var attempts = 0
         val refusing = object : PhoneMealRunner.Remote {

@@ -31,7 +31,7 @@ interface CustomMealScreen {
     fun save(preview: String, stamp: String, context: String, beforeDiarySave: () -> Unit) {
         beforeDiarySave(); save(preview, stamp, context)
     }
-    fun observeEntry(replace: JSONObject, capture: (JSONObject) -> Unit) {}
+    fun deleteEntry(replace: JSONObject, verified: DiarySnapshot, store: StateStore, capture: (JSONObject, String) -> Unit): Boolean = false
     fun failureEvidence(): JSONObject? = null
     /** Up to 60 visible view resource ids of the current screen (ids only, no text), for diagnosing a failed scan or verification. */
     fun fingerprint(): List<String> = emptyList()
@@ -128,6 +128,20 @@ class CustomMealEngine(private val store: StateStore, private val ui: CustomMeal
     }
     fun log(plan: JSONObject): JSONObject {
         var used = false
+        if (plan.optBoolean("_delete_readback")) {
+            val result = JSONObject().put("status", "complete").put("receipts", plan.getJSONArray("_receipts"))
+                .put("notes", plan.optString("notes")).put("replace_deleted", false)
+            val replacement = plan.optJSONObject("replace") ?: return result
+            if (store.get("delete_intent") != replacement.getString("job") || store.get("delete_owner") != plan.optString("_execution_id")) return result
+            val deleted = try {
+                onDate(plan.getString("date")) {
+                    ui.deleteEntry(replacement, DiarySnapshot.parse(JSONObject(store.get("delete_before"))), store) { tree, stage ->
+                        try { evidence(tree, EntryDeletionEvidence(stage)) } catch (_: Exception) { }
+                    }
+                }
+            } catch (_: Exception) { false }
+            return result.put("replace_deleted", deleted).put("notes", MealReplacement.notice(replacement, deleted) + "\n" + plan.optString("notes"))
+        }
         return onDate(plan.optString("date"), { used }) { logOrExplain(plan) { used = true } }
     }
     private fun logOrExplain(plan: JSONObject, onScreen: () -> Unit): JSONObject = try { logItems(plan, onScreen) } catch (error: Exception) {
@@ -170,6 +184,12 @@ class CustomMealEngine(private val store: StateStore, private val ui: CustomMeal
             throw TodayOnlyRefusal("Еду из карточек FatSecret и сохранённые блюда пока записываю только за сегодня.")
         val req = Telemetry.requestHash(plan.optString("_execution_id"))
         val notes = mutableListOf<String>()
+        val execution = plan.optString("_execution_id")
+        if (execution.isNotBlank() && store.get("delete_owner") != execution) {
+            store.put("delete_intent", "")
+            store.put("delete_before", "")
+            store.put("delete_owner", execution)
+        }
         StaleWrite.clear(store)?.let { notes.add(it) }
         plan.objects("items").forEach {
             if (it.optString("source") in setOf("existing", "saved")) require(!it.has("nutrition") && !it.has("barcode"))
@@ -182,6 +202,8 @@ class CustomMealEngine(private val store: StateStore, private val ui: CustomMeal
         store.put("custom_unverified", if (unverified.isEmpty()) "" else "1")
         store.put("custom_remaining", org.json.JSONArray(items).toString())
         saveProgress(plan, items, receipts, unverified)
+        var verifiedDiary: DiarySnapshot? = null
+        var replacementDistinct = false
         for ((index, item) in items.withIndex()) {
             val recovery = PreSaveRecovery { goal, error ->
                 var ok = false
@@ -248,6 +270,10 @@ class CustomMealEngine(private val store: StateStore, private val ui: CustomMeal
             Telemetry.log("stage", req, verified, flags = mapOf("stage" to "verify", "diary_complete" to before.complete))
             if (!verified) Telemetry.log("verify_failed", req, false, ids = ui.fingerprint())
             if (verified) {
+                verifiedDiary = observed
+                replacementDistinct = plan.optJSONObject("replace")?.let { replacement ->
+                    DiaryVerification.added(before, requireNotNull(observed))?.singleOrNull()?.let { !EntryDeletion.matches(it, replacement) }
+                } == true
                 receipts.put(JSONObject().put("preview", preview).put("source", item.optString("source", "user")))
                 store.put("custom_receipts", receipts.toString())
                 store.put("last_result", preview)
@@ -267,12 +293,16 @@ class CustomMealEngine(private val store: StateStore, private val ui: CustomMeal
             .put("message", "Возможно записано. " + unverified.joinToString("\n") +
                 notes.joinToString("") { "\n$it" })
         val replacement = plan.optJSONObject("replace")
-        if (replacement != null) try {
-            ui.observeEntry(replacement) { evidence(it, EntryObservation()) }
-        } catch (_: Exception) { }
-        val notice = replacement?.let { MealReplacement.notice(it) }.orEmpty()
+        val deleted = if (replacement != null && replacementDistinct && verifiedDiary != null && items.size == 1) try {
+            ui.deleteEntry(replacement, verifiedDiary, store) { tree, stage ->
+                try { evidence(tree, EntryDeletionEvidence(stage)) } catch (_: Exception) { }
+            }
+        } catch (_: Exception) { false } else false
+        val notice = replacement?.let { MealReplacement.notice(it, deleted) }.orEmpty()
         val allNotes = (listOf(notice.takeIf { it !in plan.optString("notes") }.orEmpty(), MealDates.pastLine(date).orEmpty(), plan.optString("notes"), WholeMeal.composition(plan)) + notes).filter { it.isNotBlank() }.joinToString("\n")
-        return JSONObject().put("status", "complete").put("receipts", receipts).put("notes", allNotes)
+        return JSONObject().put("status", "complete").put("receipts", receipts).put("notes", allNotes).also {
+            if (replacement != null) it.put("replace_deleted", deleted)
+        }
     }
 }
 

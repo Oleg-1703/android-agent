@@ -128,6 +128,30 @@ class JobTests(unittest.TestCase):
             result = self.jobs.get(key)
             self.assertEqual(status == "complete", "Старую удали:" in result.get('notes', ''))
 
+    def test_replacement_delete_result_message_variants(self):
+        for flag in (True, False, None):
+            key = self.prepare_phone(key={True: "1", False: "2", None: "3"}[flag] * 64)
+            value = {"name": "Old meal", "grams": "83", "kcal": "115", "meal": "breakfast", "date": "2026-12-02", "job": "a" * 64}
+            with self.jobs.connection() as db:
+                data = self.jobs.get(key)
+                data['plan']['replace'] = value
+                db.execute("UPDATE jobs SET result=? WHERE id=?", (json.dumps(data), key))
+            self.jobs.claim_phone(key)
+            receipt = {"status": "complete", "receipts": [{"preview": "new meal"}]}
+            if flag is not None:
+                receipt['replace_deleted'] = flag
+            self.jobs.finish_phone(key, receipt)
+            self.jobs.finish_phone(key, receipt)
+            notes = self.jobs.get(key)['notes']
+            self.assertEqual(flag is True, "Старую запись удалил и сверил по дневнику: Old meal." in notes)
+            self.assertEqual(flag is not True, "Старую удали:" in notes)
+
+    def test_delete_flag_does_not_add_notice_for_uncertain_write(self):
+        key = self.prepare_phone()
+        self.jobs.claim_phone(key)
+        self.jobs.finish_phone(key, {"status": "uncertain", "replace_deleted": True, "receipts": []})
+        self.assertNotIn("Старую", self.jobs.get(key).get('notes', ''))
+
     def test_same_claim_token_recovers_lost_reply_and_survives_restart(self):
         key = self.prepare_phone()
         token = '12345678-1234-1234-1234-123456789abc'

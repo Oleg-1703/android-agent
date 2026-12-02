@@ -38,7 +38,9 @@ def validate_replace(value, plan):
         raise ValueError("Некорректная заменяемая запись.") from None
 
 
-def replacement_notice(value):
+def replacement_notice(value, deleted=False):
+    if deleted:
+        return f"Новая запись добавлена и проверена. Старую запись удалил и сверил по дневнику: {value['name']}."
     meal = {"breakfast": "завтрак", "lunch": "обед", "dinner": "ужин", "other": "перекус"}[value["meal"]]
     return (f"Новая запись добавлена и проверена. Старую удали: {value['name']}, "
             f"{value['grams']} г, {value['kcal']} ккал ({meal})")
@@ -222,13 +224,15 @@ class MealJobs:
     def finish_phone(self, key, result):
         if not isinstance(result, dict) or result.get('status') not in {'complete', 'failed', 'uncertain'}:
             raise ValueError('invalid_receipt')
-        if set(result) - {'status', 'receipts', 'message', 'notes', 'sources', 'stage', 'ui_state', 'phone_pending', 'attempt'}:
+        if set(result) - {'status', 'receipts', 'message', 'notes', 'sources', 'stage', 'ui_state', 'phone_pending', 'attempt', 'replace_deleted'}:
             raise ValueError('invalid_receipt')
         if type(result.get('attempt', 0)) is not int or not 0 <= result.get('attempt', 0) <= 10000:
             raise ValueError('invalid_receipt')
         if type(result.get('phone_pending', False)) is not bool:
             raise ValueError('invalid_receipt')
         if result.get('phone_pending') and (result['status'] not in {'failed', 'uncertain'} or (result.get('stage') not in {'before_commit', 'open_screen'} and not (result['status'] == 'uncertain' and result.get('stage') == 'after_commit'))):
+            raise ValueError('invalid_receipt')
+        if 'replace_deleted' in result and type(result['replace_deleted']) is not bool:
             raise ValueError('invalid_receipt')
         receipts = result.get('receipts', [])
         if not isinstance(receipts, list) or len(receipts) > 10:
@@ -247,7 +251,7 @@ class MealJobs:
             if previous.get('replace'):
                 data['replace'] = previous['replace']
                 if result['status'] == 'complete':
-                    notice = replacement_notice(previous['replace'])
+                    notice = replacement_notice(previous['replace'], result.get('replace_deleted') is True)
                     if notice not in data.get('notes', ''):
                         data['notes'] = (notice + "\n" + data.get('notes', '')).strip()
             # A later phone attempt continues only its unwritten remainder under the original claim.

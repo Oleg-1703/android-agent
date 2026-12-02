@@ -84,6 +84,13 @@ class PhoneMealRunner(private val store: StateStore, private val remote: Remote,
             val verified = unknown.length() == 0 && receipts.length() > 0
             val result = JSONObject().put("status", if (verified) "complete" else "uncertain").put("receipts", receipts)
                 .put("attempt", pending.optInt("attempt")).put("notes", plan.optString("notes"))
+            if (verified && plan.optJSONObject("replace")?.optString("job") == store.get("delete_intent") &&
+                store.get("delete_owner") == id) {
+                try {
+                    val readback = execute(JSONObject(plan.toString()).put("_delete_readback", true))
+                    result.put("replace_deleted", readback.optBoolean("replace_deleted")).put("notes", readback.optString("notes"))
+                } catch (_: Exception) { result.put("replace_deleted", false) }
+            }
             if (!verified) result.put("stage", "after_commit").put("message", "Возможно записано, дневник не удалось сверить: " +
                 (0 until unknown.length()).joinToString("; ") { unknown.getString(it) } + ". Повторно не записываю.")
             store.put(key(id), JSONObject().put("state", "finished").put("result", result).put("needs_report", true).toString())
@@ -133,7 +140,7 @@ class PhoneMealRunner(private val store: StateStore, private val remote: Remote,
         status(id)?.let { return it }
         require(prepared.getString("target") == "phone" && prepared.getString("status") == "prepared")
         val plan = JSONObject(prepared.getJSONObject("plan").toString()).put("_execution_id", id).apply {
-            listOf("_resume", "_receipts", "_unverified", "_attempt").forEach { remove(it) }
+            listOf("_resume", "_receipts", "_unverified", "_attempt", "_delete_readback").forEach { remove(it) }
         }
         Meals.validate(plan)
         val local = cached(id) ?: JSONObject().put("state", "claiming").put("claim_token", java.util.UUID.randomUUID().toString())

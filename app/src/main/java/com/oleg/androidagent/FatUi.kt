@@ -625,26 +625,30 @@ class FatUi(private val context: Context, private val beforeCustomCommit: () -> 
         require(LocalDate.now() == startedOn) { "Дата изменилась во время чтения." }
         return DiarySnapshot(date, meal, entries, true)
     }
-    override fun observeEntry(replace: org.json.JSONObject, capture: (org.json.JSONObject) -> Unit) {
+    private fun openReplacementEntry(replace: org.json.JSONObject, expected: DiarySnapshot): Boolean {
         val date = LocalDate.parse(replace.getString("date"))
         val meal = replace.getString("meal")
         val grams = replace.getString("grams").toBigDecimal()
         val kcal = replace.getString("kcal").toBigDecimal()
         val previousDate = targetDate()
         var opened = false
+        var leaveOpen = false
+        val previousDeadline = observationDeadline
         observationDeadline = SystemClock.elapsedRealtime() + 15_000
         try {
             useDate(date)
             val snapshot = snapshot(meal)
+            if (!snapshot.complete || snapshot.date != expected.date || snapshot.meal != expected.meal ||
+                snapshot.entries.groupingBy { it }.eachCount() != expected.entries.groupingBy { it }.eachCount()) return false
             fun matches(entry: DiaryEntry) = DiaryVerification.gramsMatch(entry.portion, grams) &&
                 DiaryVerification.calories(entry.calories)?.let { (it - kcal).abs() <= java.math.BigDecimal.ONE } == true
             // Equal old/new numbers cannot prove which row is the old one, even with a different title.
-            val old = snapshot.entries.filter(::matches).singleOrNull() ?: return
-            if (old.name != replace.getString("name")) return
+            val old = snapshot.entries.filter(::matches).singleOrNull() ?: return false
+            if (old.name != replace.getString("name")) return false
             val rows = scanDiary()
-            val heading = rows.entries.singleOrNull { it.value.kind == "heading" && it.value.title.lowercase() in labels(meal) }?.key ?: return
+            val heading = rows.entries.singleOrNull { it.value.kind == "heading" && it.value.title.lowercase() in labels(meal) }?.key ?: return false
             val target = rows.entries.dropWhile { it.key <= heading }.takeWhile { it.value.kind !in setOf("heading", "boundary") }
-                .singleOrNull { it.value.kind == "entry" && it.value.title == old.name && it.value.detail == old.portion && it.value.calories == old.calories } ?: return
+                .singleOrNull { it.value.kind == "entry" && it.value.title == old.name && it.value.detail == old.portion && it.value.calories == old.calories } ?: return false
             fun openVisible(): Boolean {
                 val current = frame()
                 val row = current.rows.getOrNull(target.key - current.from) ?: return false
@@ -678,7 +682,7 @@ class FatUi(private val context: Context, private val beforeCustomCommit: () -> 
                     if (openVisible()) { found = true; break }
                 }
             }
-            if (!found) return
+            if (!found) return false
             var stableStamp: String? = null
             var stableAt = SystemClock.elapsedRealtime()
             waitFor(timeoutMillis = 2_000, hardMillis = 4_000) {
@@ -687,11 +691,12 @@ class FatUi(private val context: Context, private val beforeCustomCommit: () -> 
                 if (stamp != stableStamp) { stableStamp = stamp; stableAt = SystemClock.elapsedRealtime() }
                 nodes("food_journal_new_body").isEmpty() && !loadingVisible() && SystemClock.elapsedRealtime() - stableAt >= 400
             }
-            failureEvidence()?.let(capture)
+            leaveOpen = true
+            return true
         } finally {
-            observationDeadline = 0L
+            observationDeadline = previousDeadline
             try {
-                if (opened) {
+                if (opened && !leaveOpen) {
                     val returned = main {
                         val service = FatAccessibilityService.instance
                         val active = service?.rootInActiveWindow
@@ -704,6 +709,86 @@ class FatUi(private val context: Context, private val beforeCustomCommit: () -> 
                 }
             } finally { useDate(previousDate) }
         }
+    }
+    override fun deleteEntry(replace: org.json.JSONObject, verified: DiarySnapshot, store: StateStore,
+        capture: (org.json.JSONObject, String) -> Unit): Boolean {
+        val previousDate = targetDate()
+        fun evidence(stage: String) { try { failureEvidence()?.let { capture(it, stage) } } catch (_: Exception) { } }
+        useDate(LocalDate.parse(replace.getString("date")))
+        observationDeadline = SystemClock.elapsedRealtime() + 30_000
+        try {
+            return EntryDeletion.run(store, replace, verified, object : EntryDeletion.Screen {
+                override fun snapshot() = this@FatUi.snapshot(replace.getString("meal"))
+                override fun open() = openReplacementEntry(replace, verified)
+                override fun details() = main {
+                    Triple(nodes("food_name_tv").singleOrNull()?.text?.toString(),
+                        nodes("portions_count_et").singleOrNull()?.text?.toString(),
+                        nodes("calories_tv").singleOrNull()?.text?.toString())
+                }
+                override fun delete() = main {
+                    val button = visibleNodes("fem_delete_btn").single()
+                    require(button.isEnabled && button.isClickable && button.packageName?.toString() == FatAccessibilityService.FATSECRET_PACKAGE)
+                    require(button.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                }
+                override fun confirm(capture: (String) -> Unit): Boolean? {
+                    // A slow server must not turn a delete into a silent BACK: wait for the diary or a dialog first.
+                    waitFor(timeoutMillis = 3_000, hardMillis = 4_000) {
+                        root()
+                        (nodes("food_journal_new_body").isNotEmpty() && nodes("fem_delete_btn").isEmpty()) ||
+                            nodes("dialog_delete_button").isNotEmpty() || nodes("parentPanel").isNotEmpty()
+                    }
+                    SystemClock.sleep(300)
+                    if (main { nodes("food_journal_new_body").isNotEmpty() && nodes("fem_delete_btn").isEmpty() }) return null
+                    // Capture before any confirmation, including an unrecognized screen.
+                    capture("delete_dialog")
+                    val confirmed = main {
+                        val tree = root()
+                        val candidates = mutableListOf<AccessibilityNodeInfo>()
+                        var visited = 0
+                        var cut = false
+                        fun walk(node: AccessibilityNodeInfo, dialog: Boolean, depth: Int) {
+                            if (++visited > 3000 || depth > 60) { cut = true; return }
+                            if (node.packageName?.toString() != FatAccessibilityService.FATSECRET_PACKAGE) return
+                            val inDialog = dialog || node.className?.toString()?.let {
+                                it.contains("Dialog", true) || it.contains("Alert", true)
+                            } == true || node.viewIdResourceName in setOf("android:id/parentPanel", "android:id/alertTitle", prefix + "parentPanel")
+                            val id = node.viewIdResourceName.orEmpty()
+                            val label = node.text?.toString().orEmpty()
+                            if (EntryDeletion.confirmAllowed(id, label, node.className?.toString().orEmpty(), inDialog,
+                                    node.isVisibleToUser, node.isClickable, node.isEnabled)) candidates.add(AccessibilityNodeInfo.obtain(node))
+                            for (i in 0 until node.childCount) node.getChild(i)?.let {
+                                try { walk(it, inDialog, depth + 1) } finally { it.recycle() }
+                            }
+                        }
+                        try {
+                            walk(tree, false, 0)
+                            if (cut || candidates.size != 1) false
+                            else candidates.single().performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                        } finally { candidates.forEach { it.recycle() }; tree.recycle() }
+                    }
+                    if (confirmed) SystemClock.sleep(700)
+                    return confirmed
+                }
+                override fun back() {
+                    repeat(2) {
+                        val diaryVisible = main {
+                            val tree = root()
+                            try {
+                                if (tree.findAccessibilityNodeInfosByViewId(prefix + "food_journal_new_body").isNotEmpty() &&
+                                    tree.findAccessibilityNodeInfosByViewId(prefix + "fem_delete_btn").isEmpty()) true
+                                else {
+                                    require(requireNotNull(FatAccessibilityService.instance).performGlobalAction(
+                                        android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK))
+                                    false
+                                }
+                            } finally { tree.recycle() }
+                        }
+                        if (diaryVisible) return
+                        SystemClock.sleep(400)
+                    }
+                }
+            }, ::evidence)
+        } finally { observationDeadline = 0L; useDate(previousDate) }
     }
     fun today(): String {
         diary(); requireDate(LocalDate.now()); top()

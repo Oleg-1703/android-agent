@@ -19,9 +19,9 @@ object MealReplacement {
         }
     }
 
-    fun notice(value: JSONObject): String = "Новая запись добавлена и проверена. Старую удали: " +
+    fun notice(value: JSONObject, deleted: Boolean = false): String = if (deleted)
+        "Новая запись добавлена и проверена. Старую запись удалил и сверил по дневнику: ${value.getString("name")}."
+        else "Новая запись добавлена и проверена. Старую удали: " +
         "${value.getString("name")}, ${value.getString("grams")} г, ${value.getString("kcal")} ккал " +
         "(${MealTable.mealName(value.getString("meal")).lowercase()})"
 }
-
-class EntryObservation : Exception("observation of the old entry before delete (no tap made)")
