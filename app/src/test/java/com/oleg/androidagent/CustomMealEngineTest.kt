@@ -46,6 +46,43 @@ class CustomMealEngineTest {
     private fun plan(): JSONObject = Meals.parse("/meal ${LocalDate.now()} breakfast own food=200").also {
         it.getJSONArray("items").getJSONObject(0).put("nutrition", JSONObject("""{"basis_grams":"200","calories":"209","protein":"9.5","fat":"11","carbs":"18"}"""))
     }
+    @Test fun observesReplacementOnlyAfterVerifiedWriteAndSwallowsObservationFailure() {
+        for (replacement in listOf(false, true)) for (uncertain in listOf(false, true)) for (throws in listOf(false, true)) {
+            val local = Store()
+            val base = Screen(local).also { it.uncertain = uncertain }
+            var observations = 0
+            val ui = object : CustomMealScreen by base {
+                override fun observeEntry(replace: JSONObject, capture: (JSONObject) -> Unit) {
+                    assertEquals(1, base.saves)
+                    assertEquals("", local.get("write_intent"))
+                    observations++
+                    if (throws) throw java.util.concurrent.TimeoutException("observation")
+                    capture(JSONObject())
+                }
+            }
+            val request = plan()
+            if (replacement) request.put("replace", JSONObject().put("name", "Old food").put("grams", "83").put("kcal", "115")
+                .put("date", LocalDate.now().toString()).put("meal", "breakfast").put("job", "a".repeat(32)))
+            request.put("replaces", replacement)
+            val result = CustomMealEngine(local, ui, evidence = { _, error ->
+                if (error is EntryObservation) error("evidence upload failed")
+            }, pause = {}).log(request)
+            assertEquals(if (uncertain) "uncertain" else "complete", result.getString("status"))
+            assertEquals(if (replacement && !uncertain) 1 else 0, observations)
+            assertEquals(replacement && !uncertain, result.optString("notes").contains("Старую удали:"))
+        }
+    }
+    @Test fun failedWriteDoesNotObserveReplacement() {
+        var observations = 0
+        val ui = object : CustomMealScreen by screen {
+            override fun createCustom(meal: String, item: JSONObject, onContext: (String) -> Unit): String = error("failed")
+            override fun observeEntry(replace: JSONObject, capture: (JSONObject) -> Unit) { observations++ }
+        }
+        val request = plan().put("replace", JSONObject().put("name", "Old food").put("grams", "83").put("kcal", "115")
+            .put("date", LocalDate.now().toString()).put("meal", "breakfast").put("job", "a".repeat(32)))
+        try { CustomMealEngine(store, ui, pause = {}).log(request); fail() } catch (_: Exception) { }
+        assertEquals(0, observations)
+    }
     @Test fun prepareRecoveryRetriesTheSameStageExactlyOnceForCustomAndExisting() {
         for (source in listOf("user", "existing")) {
             val localStore = Store()

@@ -44,7 +44,7 @@ class AgentCommands(
         if (plan.optBoolean("_resume")) screen.candidateResolver = null
         try {
             return CustomMealEngine(store, screen, progress = progress(telegram), evidence = { tree, error ->
-                PcBrain(config, client, store).evidence(plan.optString("_execution_id"), screen.searchState, error, tree)
+                PcBrain(config, client, store).evidence(plan.optString("_execution_id"), if (error is EntryObservation) "entry_details" else screen.searchState, error, tree)
             }).log(plan)
         } finally { screen.candidateResolver = resolver }
     }

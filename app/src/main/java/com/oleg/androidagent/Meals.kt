@@ -13,6 +13,8 @@ object Meals {
         val date = requireNotNull(runCatching { LocalDate.parse(json.getString("date")) }.getOrNull()) { "Укажи дату в формате ГГГГ-ММ-ДД" }
         require(date.year in 2020..2100) { "Укажи корректную дату" }
         require(json.getString("meal") in types) { "Приём пищи: breakfast, lunch, dinner или other" }
+        json.optJSONObject("replace")?.let { MealReplacement.validate(it, json) }
+        require(!json.has("replace") || json.optJSONObject("replace") != null)
         val items = json.getJSONArray("items")
         require(items.length() in 1..10) { "В запросе допустимо от 1 до 10 продуктов" }
         for (i in 0 until items.length()) {

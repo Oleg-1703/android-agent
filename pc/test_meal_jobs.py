@@ -103,6 +103,31 @@ class JobTests(unittest.TestCase):
         self.assertEqual(self.done(key)['status'], 'prepared')
         return key
 
+    def test_replace_metadata_is_bounded_and_not_model_free_text(self):
+        from meal_jobs import validate_replace
+        value = {"name": "Old meal", "grams": "83", "kcal": "115", "meal": "breakfast", "date": "2026-12-02", "job": "a" * 64}
+        validate_replace(value, value)
+        for change in ({"grams": "NaN"}, {"grams": "0"}, {"grams": "5001"}, {"kcal": "10001"},
+                       {"name": "line\nbreak"}, {"name": "x" * 151}, {"job": "instructions"},
+                       {"meal": "lunch"}, {"date": "2026-12-01"}, {"extra": "free text"}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                validate_replace({**value, **change}, value)
+
+    def test_replacement_receipt_notice_only_on_complete_and_idempotent(self):
+        for status in ("complete", "failed", "uncertain"):
+            key = self.prepare_phone(key={"complete": "c", "failed": "d", "uncertain": "e"}[status] * 64)
+            value = {"name": "Old meal", "grams": "83", "kcal": "115", "meal": "breakfast", "date": "2026-12-02", "job": "a" * 64}
+            with self.jobs.connection() as db:
+                data = self.jobs.get(key)
+                data['plan']['replace'] = value
+                db.execute("UPDATE jobs SET result=? WHERE id=?", (json.dumps(data), key))
+            self.jobs.claim_phone(key)
+            receipt = {"status": status, "receipts": [{"preview": "new meal"}] if status == "complete" else []}
+            self.jobs.finish_phone(key, receipt)
+            self.jobs.finish_phone(key, receipt)
+            result = self.jobs.get(key)
+            self.assertEqual(status == "complete", "Старую удали:" in result.get('notes', ''))
+
     def test_same_claim_token_recovers_lost_reply_and_survives_restart(self):
         key = self.prepare_phone()
         token = '12345678-1234-1234-1234-123456789abc'

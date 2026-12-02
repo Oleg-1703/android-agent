@@ -145,7 +145,7 @@ class MealThreads:
                 written = [receipt.get("preview", "").split("\n", 1)[0].rsplit(":", 1)[0].strip() for receipt in result.get("receipts", [])]
                 items = data.get("plan", {}).get("items", data.get("items", []))
                 out.append({"closed": closed, "meal": data.get("meal", "other"), "date": data.get("plan", {}).get("date"), "items": items,
-                            "written_names": [name for name in written if name],
+                            "written_names": [name for name in written if name], "job": job, "receipts": result.get("receipts", []),
                             "state": {"logged": "written", "uncertain": "uncertain", "failed": "failed"}.get(state, "pending")})
         return out
 

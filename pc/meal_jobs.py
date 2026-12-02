@@ -20,7 +20,35 @@ from barcodes import lookup
 SOURCES = {"user", "label", "estimate", "barcode", "existing", "saved", "web", "library"}
 
 
+def validate_replace(value, plan):
+    try:
+        if not isinstance(value, dict) or set(value) != {"name", "grams", "kcal", "meal", "date", "job"}:
+            raise ValueError()
+        if not isinstance(value["name"], str) or not 1 <= len(value["name"]) <= 150 or any(ord(c) < 32 for c in value["name"]):
+            raise ValueError()
+        if value["meal"] != plan["meal"] or value["date"] != plan["date"] or not re.fullmatch(r"[a-f0-9]{32,64}", value["job"]):
+            raise ValueError()
+        for key, limit in (("grams", 5000), ("kcal", 10000)):
+            if not isinstance(value[key], str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", value[key]) or len(value[key]) > 20:
+                raise ValueError()
+            number = Decimal(value[key])
+            if not 0 <= number <= limit or (key == "grams" and number == 0):
+                raise ValueError()
+    except (KeyError, TypeError, InvalidOperation, ValueError):
+        raise ValueError("Некорректная заменяемая запись.") from None
+
+
+def replacement_notice(value):
+    meal = {"breakfast": "завтрак", "lunch": "обед", "dinner": "ужин", "other": "перекус"}[value["meal"]]
+    return (f"Новая запись добавлена и проверена. Старую удали: {value['name']}, "
+            f"{value['grams']} г, {value['kcal']} ккал ({meal})")
+
+
 def validate_plan(plan):
+    if "replaces" in plan and type(plan["replaces"]) is not bool:
+        raise ValueError("Некорректное исправление.")
+    if "replace" in plan:
+        validate_replace(plan["replace"], plan)
     if plan.get("question"):
         raise ValueError(str(plan["question"])[:500])
     if plan.get("meal") not in {"breakfast", "lunch", "dinner", "other"}:
@@ -184,6 +212,8 @@ class MealJobs:
             if row[0] != 'prepared':
                 return {'status': 'already_started', 'message': 'Этот запрос уже начинал выполняться. Автоматический повтор запрещён.'}
             result = {'target': 'phone', 'message': 'Запись выполняется на телефоне.'}
+            if data.get('plan', {}).get('replace'):
+                result['replace'] = data['plan']['replace']
             if token is not None:
                 db.execute('INSERT INTO phone_claims (job_id,token) VALUES (?,?)', (key, token))
             db.execute("UPDATE jobs SET state='executing',result=? WHERE id=?", (json.dumps(result, ensure_ascii=False), key))
@@ -214,6 +244,12 @@ class MealJobs:
             if old is None or json.loads(old[1]).get('target') != 'phone':
                 raise ValueError('wrong_executor')
             previous = json.loads(old[1])
+            if previous.get('replace'):
+                data['replace'] = previous['replace']
+                if result['status'] == 'complete':
+                    notice = replacement_notice(previous['replace'])
+                    if notice not in data.get('notes', ''):
+                        data['notes'] = (notice + "\n" + data.get('notes', '')).strip()
             # A later phone attempt continues only its unwritten remainder under the original claim.
             if 'attempt' in previous and result.get('attempt', 0) < previous['attempt']:
                 return {'status': 'accepted'}

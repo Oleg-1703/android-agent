@@ -217,7 +217,9 @@ class FatUi(private val context: Context, private val beforeCustomCommit: () -> 
             throw IllegalArgumentException("Экран FatSecret недоступен. Разблокируй телефон и включи специальные возможности Android Agent.", e)
         }
     }
+    private var observationDeadline = 0L
     private fun root(): AccessibilityNodeInfo {
+        require(observationDeadline == 0L || SystemClock.elapsedRealtime() < observationDeadline) { "Observation timed out" }
         require(screenLease?.active != false) { "Время управления экраном истекло; повторного сохранения не было." }
         require(context.getSystemService(android.os.PowerManager::class.java).isInteractive) { "Включи экран телефона и открой FatSecret." }
         require(!context.getSystemService(KeyguardManager::class.java).isKeyguardLocked) { "Разблокируй телефон. Агент не обходит блокировку экрана." }
@@ -259,6 +261,7 @@ class FatUi(private val context: Context, private val beforeCustomCommit: () -> 
         val start = SystemClock.elapsedRealtime()
         val patience = ScreenPatience(timeoutMillis, hardMillis)
         while (true) {
+            require(observationDeadline == 0L || SystemClock.elapsedRealtime() < observationDeadline) { "Observation timed out" }
             check(!Thread.currentThread().isInterrupted) { "Screen operation cancelled" }
             if (try { main(test) } catch (_: IllegalArgumentException) { false }) return
             val stamp = try { main { FatAccessibilityService.instance?.screenStamp } } catch (_: IllegalArgumentException) { null }
@@ -621,6 +624,86 @@ class FatUi(private val context: Context, private val beforeCustomCommit: () -> 
                 content.any { it.second.kind == "other" })) throw DiaryReadFailure("Состав приёма пищи прочитан не полностью.")
         require(LocalDate.now() == startedOn) { "Дата изменилась во время чтения." }
         return DiarySnapshot(date, meal, entries, true)
+    }
+    override fun observeEntry(replace: org.json.JSONObject, capture: (org.json.JSONObject) -> Unit) {
+        val date = LocalDate.parse(replace.getString("date"))
+        val meal = replace.getString("meal")
+        val grams = replace.getString("grams").toBigDecimal()
+        val kcal = replace.getString("kcal").toBigDecimal()
+        val previousDate = targetDate()
+        var opened = false
+        observationDeadline = SystemClock.elapsedRealtime() + 15_000
+        try {
+            useDate(date)
+            val snapshot = snapshot(meal)
+            fun matches(entry: DiaryEntry) = DiaryVerification.gramsMatch(entry.portion, grams) &&
+                DiaryVerification.calories(entry.calories)?.let { (it - kcal).abs() <= java.math.BigDecimal.ONE } == true
+            // Equal old/new numbers cannot prove which row is the old one, even with a different title.
+            val old = snapshot.entries.filter(::matches).singleOrNull() ?: return
+            if (old.name != replace.getString("name")) return
+            val rows = scanDiary()
+            val heading = rows.entries.singleOrNull { it.value.kind == "heading" && it.value.title.lowercase() in labels(meal) }?.key ?: return
+            val target = rows.entries.dropWhile { it.key <= heading }.takeWhile { it.value.kind !in setOf("heading", "boundary") }
+                .singleOrNull { it.value.kind == "entry" && it.value.title == old.name && it.value.detail == old.portion && it.value.calories == old.calories } ?: return
+            fun openVisible(): Boolean {
+                val current = frame()
+                val row = current.rows.getOrNull(target.key - current.from) ?: return false
+                if (row != target.value) return false
+                return main {
+                    val list = nodes("food_journal_new_body").single()
+                    val holder = list.getChild(target.key - current.from) ?: return@main false
+                    if (holder.viewIdResourceName != prefix + "swipe_layout") return@main false
+                    fun field(id: String) = holder.findAccessibilityNodeInfosByViewId(prefix + id).singleOrNull()?.text?.toString()?.trim()
+                    require(field("food_journal_item_row_title") == old.name && field("food_journal_item_row_details") == old.portion &&
+                        field("food_journal_item_row_title_energy") == old.calories)
+                    var node = holder.findAccessibilityNodeInfosByViewId(prefix + "food_journal_item_row_title").singleOrNull() ?: return@main false
+                    node = node.parent ?: return@main false
+                    repeat(4) {
+                        if (node.isClickable && node.isEnabled && node.isVisibleToUser) {
+                            require(node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) { "Observation row did not open" }
+                            opened = true
+                            return@main true
+                        }
+                        if (node == holder) return@main false
+                        node = node.parent ?: return@main false
+                    }
+                    false
+                }
+            }
+            var found = openVisible()
+            for (forward in listOf(true, false)) {
+                if (found) break
+                for (page in 0 until 30) {
+                    if (!indexedScroll(forward)) break
+                    if (openVisible()) { found = true; break }
+                }
+            }
+            if (!found) return
+            var stableStamp: String? = null
+            var stableAt = SystemClock.elapsedRealtime()
+            waitFor(timeoutMillis = 2_000, hardMillis = 4_000) {
+                root()
+                val stamp = FatAccessibilityService.instance?.screenStamp
+                if (stamp != stableStamp) { stableStamp = stamp; stableAt = SystemClock.elapsedRealtime() }
+                nodes("food_journal_new_body").isEmpty() && !loadingVisible() && SystemClock.elapsedRealtime() - stableAt >= 400
+            }
+            failureEvidence()?.let(capture)
+        } finally {
+            observationDeadline = 0L
+            try {
+                if (opened) {
+                    val returned = main {
+                        val service = FatAccessibilityService.instance
+                        val active = service?.rootInActiveWindow
+                        if (active?.packageName?.toString() == FatAccessibilityService.FATSECRET_PACKAGE &&
+                            active.findAccessibilityNodeInfosByViewId(prefix + "food_journal_new_body").isEmpty())
+                            service?.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK) == true
+                        else false
+                    }
+                    if (returned) waitFor(timeoutMillis = 1_000, hardMillis = 2_000) { nodes("food_journal_new_body").isNotEmpty() }
+                }
+            } finally { useDate(previousDate) }
+        }
     }
     fun today(): String {
         diary(); requireDate(LocalDate.now()); top()

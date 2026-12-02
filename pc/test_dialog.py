@@ -383,6 +383,71 @@ class ServerFlow(unittest.TestCase):
             db.execute("INSERT OR REPLACE INTO jobs VALUES (?,?,?,?)", (key, key, result["status"], json.dumps(result, ensure_ascii=False)))
         return result
 
+    def recorded(self, *, age=60, state="complete", meal="lunch", date=None, unchanged_source="user", preview="Обед: еда: 83 g\n115 (5%) ккал; Б 5, Ж 5, У 5"):
+        now = brain.time.time()
+        thread = self.server.threads.open_thread(now - age)
+        old = plan(grams_item("Хлеб", "30", unchanged_source, "stated"), grams_item("Творог", "53", "label", "stated"))
+        old.update(meal=meal, date=date or self.DATE)
+        job = "a" * 32
+        self.server.threads.close(thread, "prepared", job=job, meal=brain.meal_summary(old), now=now - age)
+        with self.server.jobs.connection() as db:
+            db.execute("INSERT OR REPLACE INTO jobs VALUES (?,?,?,?)", (job, job, state, json.dumps({"receipts": [{"preview": preview}]})))
+        return old
+
+    def test_replacement_uses_receipt_and_whole_corrected_meal(self):
+        old = self.recorded(unchanged_source="estimate")
+        corrected = json.loads(json.dumps(old))
+        corrected["items"][1]["nutrition"]["calories"] = "110"
+        corrected["replaces"] = True
+        self.answers.append({"kind": "meal", "reply": "", "meal": corrected})
+        result = self.send("Творог неверно посчитан, исправь прошлую запись")
+        self.assertTrue(result["confirm"])
+        self.assertIn("Исправленный приём заменит запись", result["message"])
+        self.assertIn("Обед: еда 83 г, 115 ккал", result["message"])
+        self.assertNotIn("Записать ещё раз", result["message"])
+        thread = self.server.threads.open_thread()
+        draft = self.server.threads.draft(thread)
+        self.assertEqual(draft["items"][0], old["items"][0])
+        self.assertEqual(self.searches, [])
+        self.assertEqual(len(draft["items"]), 2)
+        self.assertEqual(draft["replace"]["job"], "a" * 32)
+        self.assertIn('replaces', self.calls[-1]["system"])
+        self.assertIn(json.dumps(old['items'][0], ensure_ascii=False), self.calls[-1]['prompt'])
+
+    def test_replacement_without_matching_verified_recent_meal_is_normal(self):
+        for change in (None, {"age": 24 * 3600 + 1}, {"state": "failed"}, {"state": "uncertain"},
+                       {"meal": "dinner"}, {"date": "2026-11-19"}, {"preview": "broken"}):
+            with self.subTest(change=change):
+                self.server.threads.cancel()
+                with self.server.threads.connection() as db:
+                    db.execute("DELETE FROM threads")
+                if change is not None:
+                    self.recorded(**change)
+                answer = meal_answer(grams_item("Другая еда", "100", "user", "stated"))
+                answer["meal"]["replaces"] = True
+                self.answers.append(answer)
+                result = self.send("исправь запись")
+                self.assertEqual(result["status"], "prepared")
+                self.assertFalse(result["plan"]["replaces"])
+                self.assertNotIn("replace", result["plan"])
+
+    def test_replacement_needs_a_shared_item_and_survives_a_revision(self):
+        old = self.recorded()
+        unrelated = meal_answer(grams_item("Другая еда", "100", "user", "stated"))
+        unrelated["meal"]["replaces"] = True
+        self.answers.append(unrelated)
+        self.assertEqual(self.send("исправь запись")["status"], "prepared")
+        with self.server.threads.connection() as db:
+            db.execute("DELETE FROM threads")
+        old = self.recorded()
+        corrected = json.loads(json.dumps(old))
+        corrected["replaces"] = True
+        self.answers.append({"kind": "meal", "reply": "", "meal": corrected})
+        self.assertTrue(self.send("исправь прошлую запись")["confirm"])
+        self.answers.append({"kind": "meal", "reply": "", "meal": json.loads(json.dumps(corrected))})
+        self.send("сделай творог 90 г")
+        self.assertIn('"replaces": true', self.calls[-1]["prompt"])
+
     def estimates(self):
         return meal_answer(grams_item("Курица", "150", "estimate", "estimate", ("100", "165", "31", "3.6", "0")),
                            grams_item("Картошка", "200", "estimate", "estimate", ("100", "80", "2", "0.1", "17")))

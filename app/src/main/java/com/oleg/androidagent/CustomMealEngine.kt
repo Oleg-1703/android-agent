@@ -31,6 +31,7 @@ interface CustomMealScreen {
     fun save(preview: String, stamp: String, context: String, beforeDiarySave: () -> Unit) {
         beforeDiarySave(); save(preview, stamp, context)
     }
+    fun observeEntry(replace: JSONObject, capture: (JSONObject) -> Unit) {}
     fun failureEvidence(): JSONObject? = null
     /** Up to 60 visible view resource ids of the current screen (ids only, no text), for diagnosing a failed scan or verification. */
     fun fingerprint(): List<String> = emptyList()
@@ -265,7 +266,12 @@ class CustomMealEngine(private val store: StateStore, private val ui: CustomMeal
         if (unverified.isNotEmpty()) return JSONObject().put("status", "uncertain").put("receipts", receipts)
             .put("message", "Возможно записано. " + unverified.joinToString("\n") +
                 notes.joinToString("") { "\n$it" })
-        val allNotes = (listOf(MealDates.pastLine(date).orEmpty(), plan.optString("notes"), WholeMeal.composition(plan)) + notes).filter { it.isNotBlank() }.joinToString("\n")
+        val replacement = plan.optJSONObject("replace")
+        if (replacement != null) try {
+            ui.observeEntry(replacement) { evidence(it, EntryObservation()) }
+        } catch (_: Exception) { }
+        val notice = replacement?.let { MealReplacement.notice(it) }.orEmpty()
+        val allNotes = (listOf(notice.takeIf { it !in plan.optString("notes") }.orEmpty(), MealDates.pastLine(date).orEmpty(), plan.optString("notes"), WholeMeal.composition(plan)) + notes).filter { it.isNotBlank() }.joinToString("\n")
         return JSONObject().put("status", "complete").put("receipts", receipts).put("notes", allNotes)
     }
 }
