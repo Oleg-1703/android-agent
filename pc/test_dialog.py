@@ -421,16 +421,16 @@ class ServerFlow(unittest.TestCase):
         call = self.calls[-1]
         self.assertEqual(call["images"][0]["data"], PNG)
         self.assertEqual(len(call["images"]), 1)
-        for text in ("Earlier in this chat (last 3 h, oldest first):", "творог неверно рассчитан [фото №1]",
+        for text in ("Earlier in this chat (last 24 h, oldest first):", "творог неверно рассчитан [фото №1]",
                      "нужно исправить прошлую запись", "Бот (ты): Черновик отменён"):
             self.assertIn(text, call["prompt"])
         self.assertIn("Текущий черновик: нет.", call["prompt"])
 
-    def test_label_from_a_thread_closed_over_three_hours_ago_is_not_attached(self):
+    def test_label_from_a_thread_closed_over_a_day_ago_is_not_attached(self):
         now = brain.time.time()
-        old = self.server.threads.open_thread(now - 4 * 3600)
-        self.server.threads.add_turn(old, "user", "старая этикетка", images=[image()], now=now - 4 * 3600)
-        self.server.threads.close(old, "cancelled", now=now - 3 * 3600 - 1)
+        old = self.server.threads.open_thread(now - 25 * 3600)
+        self.server.threads.add_turn(old, "user", "старая этикетка", images=[image()], now=now - 25 * 3600)
+        self.server.threads.close(old, "cancelled", now=now - 24 * 3600 - 1)
         self.answers.append({"kind": "chat", "reply": "Что исправить?", "meal": None})
         self.send("исправь творог")
         self.assertEqual(self.calls[-1]["images"], [])
@@ -861,7 +861,7 @@ class ServerFlow(unittest.TestCase):
         self.answers.append({"kind": "chat", "reply": "Что записать?", "meal": None})
         self.assertEqual(self.send("ок")["message"], "Что записать?")
         self.assertEqual(self.calls[-1]["images"][0]["data"], PNG)
-        self.assertIn("Earlier in this chat (last 3 h, oldest first):", self.calls[-1]["prompt"])
+        self.assertIn("Earlier in this chat (last 24 h, oldest first):", self.calls[-1]["prompt"])
         self.assertIn("Текущий черновик: нет.", self.calls[-1]["prompt"])
 
     def test_confirm_words(self):

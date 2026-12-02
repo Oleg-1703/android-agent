@@ -16,6 +16,7 @@ import uuid
 import telemetry
 
 IDLE_SECONDS = 3 * 3600
+CONTEXT_SECONDS = 24 * 3600  # what he said earlier today stays valid context
 IMAGE_SECONDS = 24 * 3600
 MAX_IMAGES = 10
 EXTENSION = {"image/jpeg": "jpg", "image/png": "png"}
@@ -93,12 +94,12 @@ class MealThreads:
         return self._read_turns(rows)
 
     def earlier_turns(self, now=None):
-        """Turns of all threads closed in the last 3 h, oldest first, excluding the open dialog."""
+        """Turns of all threads closed in the last 24 h, oldest first, excluding the open dialog."""
         now = time.time() if now is None else now
         with self.connection() as db:
             rows = db.execute("SELECT t.role, t.ts, t.text, t.voice, t.images FROM turns t "
                               "JOIN threads h ON h.id=t.thread WHERE h.state!='open' AND h.closed>=? "
-                              "ORDER BY t.ts, t.id", (now - IDLE_SECONDS,)).fetchall()
+                              "ORDER BY t.ts, t.id", (now - CONTEXT_SECONDS,)).fetchall()
         return self._read_turns(rows)
 
     def _read_turns(self, rows):

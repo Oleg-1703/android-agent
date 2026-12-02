@@ -3,7 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from meal_thread import IDLE_SECONDS, IMAGE_SECONDS, MealThreads
+from meal_thread import CONTEXT_SECONDS, IDLE_SECONDS, IMAGE_SECONDS, MealThreads
 
 
 class ChatHistory(unittest.TestCase):
@@ -45,15 +45,15 @@ class ChatHistory(unittest.TestCase):
         self.assertEqual(earlier[0]["images"][0]["data"], self.photo["data"])
         self.assertIsNone(restored.draft(thread))
 
-    def test_three_hour_window_and_oldest_first_order(self):
+    def test_day_window_and_oldest_first_order(self):
         for text, opened, closed in (("second", 1100, 1200), ("first", 1000, 1300)):
             thread = self.store.open_thread(opened)
             self.store.add_turn(thread, "user", text, images=[self.photo], now=opened)
             self.store.close(thread, "cancelled", now=closed)
         self.assertEqual([turn["text"] for turn in self.store.earlier_turns(1301)], ["first", "second"])
-        self.assertEqual(len(self.store.earlier_turns(1200 + IDLE_SECONDS)), 2)
-        self.assertEqual([turn["text"] for turn in self.store.earlier_turns(1201 + IDLE_SECONDS)], ["first"])
-        self.assertEqual(self.store.earlier_turns(1301 + IDLE_SECONDS), [])
+        self.assertEqual(len(self.store.earlier_turns(1200 + CONTEXT_SECONDS)), 2)
+        self.assertEqual([turn["text"] for turn in self.store.earlier_turns(1201 + CONTEXT_SECONDS)], ["first"])
+        self.assertEqual(self.store.earlier_turns(1301 + CONTEXT_SECONDS), [])
         self.assertEqual(len(list(self.images.iterdir())), 2)
 
     def test_reopened_thread_is_no_longer_repeated_in_earlier_history(self):

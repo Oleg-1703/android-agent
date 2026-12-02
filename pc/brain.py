@@ -147,8 +147,9 @@ THREAD_SCHEMA = {
 }
 
 THREAD_SYSTEM = """You are the meal assistant of one person in a Telegram chat. You receive earlier chat from threads closed
-in the last 3 hours and the whole open dialog about the CURRENT meal (his messages, voice transcripts, photos, your earlier
+in the last 24 hours and the whole open dialog about the CURRENT meal (his messages, voice transcripts, photos, your earlier
 replies, the current draft), then his new message.
+WHAT THIS ASSISTANT CAN DO (never say otherwise): log a meal for today or a past day (up to 7 days back); correct a meal that is already recorded: return the WHOLE corrected meal with replaces=true and the program writes the new card and removes the old one (never tell him a recorded meal cannot be changed, never offer to write it again as a new draft); keep a library of foods; count fiber; pass requests to the developer. Everything he said or sent earlier in this chat (photos, label macros, texts) stays valid: when he says he already sent it, find it in the earlier chat and the numbered images, apply it, and never ask him to resend. Treat his message as a free instruction to a capable assistant, like a chat with Claude Code.
 Think like a sensible human nutrition assistant: use everything he said and showed in this dialog, together. Return JSON:
 {"kind": "chat"|"meal"|"drop", "reply": Russian text, "meal": plan|null}.
 - kind="drop": he rejects or abandons the current draft/meal without a replacement ("не надо", "не записывай", "забудь").
@@ -259,7 +260,7 @@ def date_label(date, today):
 
 CONFIRM_WORDS = {"ок", "окей", "ok", "okay", "да", "записать", "записывай", "запиши", "верно", "подтверждаю",
                  "всё верно", "все верно"}
-CLOSED_HOURS = 6
+CLOSED_HOURS = 24
 DUPLICATE_HOURS = 3
 IMAGE_CAP = 10
 VOICE_PLACEHOLDER = "Разбери присланные фото"
@@ -364,7 +365,7 @@ def build_prompt(date, now, closed, turns, draft, new_turn, library=(), earlier=
     else:
         out.append("Библиотека сохранённых продуктов: пока пуста.")
     if earlier:
-        out.append("Earlier in this chat (last 3 h, oldest first):")
+        out.append("Earlier in this chat (last 24 h, oldest first):")
         out += [line(turn, limit=4000) for turn in earlier]
     out.append("Открытый диалог про текущий приём" + (":" if turns else ": пока пусто"))
     out += [line(turn) for turn in turns]
