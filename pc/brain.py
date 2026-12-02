@@ -532,6 +532,32 @@ def parse_meal(*args, purpose: str = "parse", **kwargs) -> dict:
     return result
 
 
+def wsl_path(path) -> str:
+    text = str(path).replace("\\", "/")
+    return "/mnt/" + text[0].lower() + text[2:] if len(text) > 2 and text[1] == ":" else text
+
+
+def run_in_wsl(command, payload, timeout, cwd):
+    """Run the same CLI call in WSL. The long system prompt and the schema travel in files (the Windows command line is short)."""
+    args, files = [], {}
+    rest = iter(command[1:])
+    for arg in rest:
+        if arg in ("--system-prompt", "--json-schema"):
+            files[arg] = next(rest)
+        else:
+            args.append(arg)
+    with tempfile.TemporaryDirectory(dir=cwd) as folder:
+        paths = {}
+        for option, value in files.items():
+            file = Path(folder) / (option.strip("-") + ".txt")
+            file.write_text(value, encoding="utf-8")
+            paths[option] = wsl_path(file)
+        script = 'cd "$0" || exit 1; S=$(cat "$1"); J=$(cat "$2"); shift 2; exec "$HOME/.local/bin/claude" "$@" --system-prompt "$S" --json-schema "$J"'
+        return subprocess.run(["wsl.exe", "-e", "bash", "-c", script, wsl_path(cwd), paths["--system-prompt"], paths["--json-schema"], *args],
+                              input=payload, text=True, encoding="utf-8", capture_output=True, timeout=timeout,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
 def _parse_meal(text: str, date: str, cli: str, cwd: Path, image: dict | None = None, timeout: float = 75,
                schema: dict | None = None, system: str = SYSTEM, images: list | None = None, text_limit: int = 4000,
                tools: str = "", effort: str = "low", raw: bool = False) -> dict:
@@ -558,6 +584,9 @@ def _parse_meal(text: str, date: str, cli: str, cwd: Path, image: dict | None = 
     result = subprocess.run(command, input=payload,
                             text=True, encoding="utf-8", capture_output=True, timeout=timeout,
                             cwd=cwd, env=child_env(), creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if result.returncode and cli_failure_hint(result.stdout, result.stderr) == "auth" and os.name == "nt":
+        # The Windows login of the CLI expires on its own; the WSL login of the same subscription keeps the bot alive.
+        result = run_in_wsl(command, payload, timeout, cwd)
     if result.returncode:
         reset = quota_reset(result.stdout)
         if reset is not None:

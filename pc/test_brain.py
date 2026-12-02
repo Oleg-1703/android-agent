@@ -137,3 +137,20 @@ class BrainTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WslFallbackTests(unittest.TestCase):
+    def test_paths_and_fallback_arguments(self):
+        self.assertEqual(brain.wsl_path(r"C:\Users\Oleg\x y"), "/mnt/c/Users/Oleg/x y")
+        calls = []
+
+        def fake(command, **kwargs):
+            calls.append(command)
+            return brain.subprocess.CompletedProcess(command, 0, "{}", "")
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(brain.subprocess, "run", fake):
+            brain.run_in_wsl(["claude", "-p", "--system-prompt", "S", "--json-schema", "{}", "--model", "sonnet"], "x", 5, Path(folder))
+        command = calls[0]
+        self.assertEqual(command[:3], ["wsl.exe", "-e", "bash"])
+        self.assertEqual(command[-3:], ["-p", "--model", "sonnet"])
+        self.assertNotIn("S", command)
