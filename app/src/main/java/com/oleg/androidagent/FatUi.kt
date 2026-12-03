@@ -323,12 +323,14 @@ class FatUi(private val context: Context, private val beforeCustomCommit: () -> 
         }
         repeat(5) {
             if (!allowDraft) main {
-                require(nodes("fem_save_btn").isEmpty() && nodes("multi_add_save_section_holder").isEmpty()) {
+                val existingEntry = DiaryNavigation.existingEntry(root().packageName?.toString(),
+                    setOf("food_info_root", "fem_save_btn", "fem_delete_btn").filter { nodes(it).isNotEmpty() }.toSet())
+                require((existingEntry || nodes("fem_save_btn").isEmpty()) && nodes("multi_add_save_section_holder").isEmpty()) {
                     "В FatSecret открыт несохранённый продукт. Закончи его вручную или отмени черновик агента через /cancel."
                 }
             }
             // An open calendar is closed with Back first: the diary tab alone would not leave it.
-            if (main { nodes("tab_food").size == 1 && visibleNodes("calendar_row_date_text").isEmpty() }) {
+            if (main { nodes("tab_food").size == 1 && visibleNodes("calendar_row_date_text").isEmpty() && nodes("fem_save_btn").isEmpty() }) {
                 if (main { nodes("date_in_navigation_bar").isEmpty() }) clickId("tab_food")
                 waitFor { nodes("date_in_navigation_bar").size == 1 }
                 return
@@ -514,9 +516,8 @@ class FatUi(private val context: Context, private val beforeCustomCommit: () -> 
     private fun indexedScroll(forward: Boolean): Boolean {
         val sequence = FatAccessibilityService.instance?.lastScroll?.sequence ?: 0
         val moved = scrollDiary(forward)
-        if (moved) require((FatAccessibilityService.instance?.lastScroll?.sequence ?: 0) > sequence) {
-            "FatSecret не подтвердил новые границы списка. Проверь результат вручную."
-        }
+        if (moved) DiaryNavigation.awaitScroll(sequence,
+            { FatAccessibilityService.instance?.lastScroll?.sequence ?: 0 }, SystemClock::sleep)
         return moved
     }
     private fun indexedTop() { for (page in 0 until 60) if (!indexedScroll(false)) return }
@@ -697,15 +698,7 @@ class FatUi(private val context: Context, private val beforeCustomCommit: () -> 
             observationDeadline = previousDeadline
             try {
                 if (opened && !leaveOpen) {
-                    val returned = main {
-                        val service = FatAccessibilityService.instance
-                        val active = service?.rootInActiveWindow
-                        if (active?.packageName?.toString() == FatAccessibilityService.FATSECRET_PACKAGE &&
-                            active.findAccessibilityNodeInfosByViewId(prefix + "food_journal_new_body").isEmpty())
-                            service?.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK) == true
-                        else false
-                    }
-                    if (returned) waitFor(timeoutMillis = 1_000, hardMillis = 2_000) { nodes("food_journal_new_body").isNotEmpty() }
+                    returnFromEntry()
                 }
             } finally { useDate(previousDate) }
         }
@@ -769,26 +762,31 @@ class FatUi(private val context: Context, private val beforeCustomCommit: () -> 
                     if (confirmed) SystemClock.sleep(700)
                     return confirmed
                 }
-                override fun back() {
-                    repeat(2) {
-                        val diaryVisible = main {
-                            val tree = root()
-                            try {
-                                if (tree.findAccessibilityNodeInfosByViewId(prefix + "food_journal_new_body").isNotEmpty() &&
-                                    tree.findAccessibilityNodeInfosByViewId(prefix + "fem_delete_btn").isEmpty()) true
-                                else {
-                                    require(requireNotNull(FatAccessibilityService.instance).performGlobalAction(
-                                        android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK))
-                                    false
-                                }
-                            } finally { tree.recycle() }
-                        }
-                        if (diaryVisible) return
-                        SystemClock.sleep(400)
-                    }
-                }
+                override fun back() = returnFromEntry()
             }, ::evidence)
-        } finally { observationDeadline = 0L; useDate(previousDate) }
+        } finally {
+            observationDeadline = 0L
+            try { returnFromEntry() } finally { useDate(previousDate) }
+        }
+    }
+    private fun returnFromEntry() {
+        DiaryNavigation.returnToDiary({
+            main {
+                val service = FatAccessibilityService.instance
+                val active = service?.rootInActiveWindow
+                try {
+                    active?.packageName?.toString() == FatAccessibilityService.FATSECRET_PACKAGE &&
+                        active.findAccessibilityNodeInfosByViewId(prefix + "food_journal_new_body").isEmpty() &&
+                        // Only an existing entry's details screen is left with Back: a loading diary, another tab or a draft never is.
+                        active.findAccessibilityNodeInfosByViewId(prefix + "fem_delete_btn").isNotEmpty() &&
+                        service.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK)
+                } finally { active?.recycle() }
+            }
+        }, {
+            try {
+                waitFor(timeoutMillis = 1_000, hardMillis = 1_000) { nodes("food_journal_new_body").isNotEmpty() }
+            } catch (_: ScreenTimeout) { /* Another Back may be needed; recheck the active package first. */ }
+        })
     }
     fun today(): String {
         diary(); requireDate(LocalDate.now()); top()
