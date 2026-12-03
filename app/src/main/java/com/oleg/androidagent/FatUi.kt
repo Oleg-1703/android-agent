@@ -25,7 +25,10 @@ class FatUi(private val context: Context, private val beforeCustomCommit: () -> 
     fun canExecute() = (FatAccessibilityService.instance != null || AccessibilityGuard.current?.ensure() == true) &&
         context.getSystemService(android.os.PowerManager::class.java).isInteractive &&
         !context.getSystemService(KeyguardManager::class.java).isKeyguardLocked
-    fun <T> withExecutionScreen(block: () -> T): T {
+    fun <T> withExecutionScreen(block: () -> T): T = MealUiMutex.withUi {
+        executionScreen(block)
+    }
+    private fun <T> executionScreen(block: () -> T): T {
         requireReady()
         check(screenLease == null)
         val lease = main { ScreenLease(requireNotNull(FatAccessibilityService.instance)) }
@@ -134,9 +137,22 @@ class FatUi(private val context: Context, private val beforeCustomCommit: () -> 
             requireNotNull(last) { "Не удалось прочитать FatSecret. Открой его и повтори /look." }
         }
     }
+    internal fun observeLocked(): Boolean =
+        !context.getSystemService(android.os.PowerManager::class.java).isInteractive ||
+            context.getSystemService(KeyguardManager::class.java).isKeyguardLocked
+
+    internal fun observeScreen(): org.json.JSONObject = main {
+        if (observeLocked()) return@main ObserveReader.result(reason = "locked")
+        val service = FatAccessibilityService.instance ?: return@main ObserveReader.result(reason = "unavailable")
+        val active = service.rootInActiveWindow
+        val pkg = active?.packageName?.toString().orEmpty()
+        if (pkg != FatAccessibilityService.FATSECRET_PACKAGE) {
+            active?.recycle()
+            ObserveReader.result(pkg, reason = "other_app")
+        } else ObserveReader.active(pkg) { failureEvidenceOnMain(active) }
+    }
     override fun failureEvidence(): org.json.JSONObject? = main { failureEvidenceOnMain() }
-    private fun failureEvidenceOnMain(): org.json.JSONObject? {
-        val active = FatAccessibilityService.instance?.rootInActiveWindow
+    private fun failureEvidenceOnMain(active: AccessibilityNodeInfo? = FatAccessibilityService.instance?.rootInActiveWindow): org.json.JSONObject? {
         try {
             if (active?.packageName?.toString() != FatAccessibilityService.FATSECRET_PACKAGE) return null
             else {

@@ -17,6 +17,8 @@ import kotlin.random.Random
 class AgentService : Service() {
     companion object { @Volatile var workerActive = false; private set }
     private val worker = Executors.newSingleThreadExecutor()
+    private var observePoller: ObservePoller? = null
+    private val observeCancel = java.util.concurrent.atomic.AtomicLong()
     private val onboarding = Executors.newSingleThreadExecutor()
     @Volatile private var workerThread: Thread? = null
     @Volatile private var idlePolling = false
@@ -64,6 +66,7 @@ class AgentService : Service() {
             if (intent?.action == "STOP") {
                 wanted.set(false)
                 running = false
+                observePoller?.stop()
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -90,6 +93,16 @@ class AgentService : Service() {
                 claimedWorker = true
                 status("starting", "Проверяем токен и подключение…")
                 wanted.set(true)
+                run {
+                    val observeUi = FatUi(this)
+                    observePoller = ObservePoller(PcBrain(config, client, store).observeTransport(store::config), config = store::config) {
+                        val generation = observeCancel.get()
+                        ObserveReader({ !running }, { observeCancel.get() != generation }, observeUi::observeLocked, {
+                            try { observeUi.observeScreen() }
+                            catch (_: IllegalArgumentException) { ObserveReader.result(reason = "unavailable") }
+                        }).read()
+                    }.also { it.start() }
+                }
                 worker.submit {
                     workerThread = Thread.currentThread()
                     try { poll() } finally { workerThread = null }
@@ -146,7 +159,9 @@ class AgentService : Service() {
                 store.put("last_delivery", System.currentTimeMillis().toString())
             }
             fun respond(message: JSONObject): Boolean {
-                val reply = try { commands.handle(message, telegram) }
+                val input = message.optString("text", message.optString("caption")).trim().lowercase()
+                if (AgentCommands.isStop(input) || input.substringBefore(' ').substringBefore('@') == "/cancel" || input in setOf("отмена", "отмени", "отмени черновик")) observeCancel.incrementAndGet()
+                val reply = try { MealUiMutex.withUi { commands.handle(message, telegram) } }
                 catch (e: IllegalArgumentException) { CommandReply(e.message?.take(700) ?: "Проверь формат сообщения. Помощь: /help.") }
                 catch (_: Exception) { CommandReply("Запрос не выполнен. Проверь подключение и настройки на телефоне. Запись в дневник автоматически не повторялась. Состояние: /status.") }
                 val control = message.optString("text", message.optString("caption")).trim().lowercase()
@@ -326,7 +341,7 @@ class AgentService : Service() {
                             } else if (respond(message)) { running = false; break }
                         }
                     }
-                    if (running) for (receipt in commands.resumePhone(telegram)) deliver(receipt)
+                    if (running) for (receipt in MealUiMutex.withUi { commands.resumePhone(telegram) }) deliver(receipt)
                     failures = 0
                 } catch (e: Exception) {
                     if (!running || Thread.currentThread().isInterrupted) break
@@ -365,6 +380,7 @@ class AgentService : Service() {
                 if (store.get("service_state") != "error") status("stopped", "Агент остановлен. Запуск - кнопкой в приложении.")
             } finally {
                 running = false
+                observePoller?.stop()
                 workerActive = false
                 stopSelf()
             }
@@ -373,6 +389,7 @@ class AgentService : Service() {
 
     override fun onDestroy() {
         running = false
+        observePoller?.stop()
         AccessibilityGuard.current = null
         unlockEvents?.close()
         unlockEvents = null

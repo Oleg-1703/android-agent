@@ -192,11 +192,11 @@ class PcBrain(private val config: JSONObject, httpClient: OkHttpClient, private 
         }
         return Meals.validate(response)
     }
-    private fun jobRequest(path: String): Request.Builder {
-        require(config.optBoolean("pc_consent")) { "Подключи помощник ПК на вкладке ИИ. Он распознаёт еду, запись выполняется на выбранном устройстве." }
-        val token = config.optString("pc_pairing")
+    private fun jobRequest(path: String, settings: JSONObject = config): Request.Builder {
+        require(settings.optBoolean("pc_consent")) { "Подключи помощник ПК на вкладке ИИ. Он распознаёт еду, запись выполняется на выбранном устройстве." }
+        val token = settings.optString("pc_pairing")
         require(token.matches(Regex("[A-Za-z0-9_-]{32,200}"))) { "Сохрани код сопряжения ПК на вкладке ИИ." }
-        return Request.Builder().url(endpoint(config.optString("pc_url")).newBuilder().addPathSegments(path).build())
+        return Request.Builder().url(endpoint(settings.optString("pc_url")).newBuilder().addPathSegments(path).build())
             .header("Authorization", "Bearer $token")
     }
     /** True when the last PC result is an estimated meal shown for confirmation; the reply then gets the "Записать" button. */
@@ -224,6 +224,36 @@ class PcBrain(private val config: JSONObject, httpClient: OkHttpClient, private 
         val request = jobRequest("v1/agent/look")
             .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType())).build()
         return JSONObject(Http.text(bounded, request, 16000))
+    }
+
+    internal fun observeTransport(settings: () -> JSONObject = { config }): ObserveTransport {
+        val bounded = client.newBuilder().retryOnConnectionFailure(false)
+            .followRedirects(false).followSslRedirects(false)
+            .callTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(28, java.util.concurrent.TimeUnit.SECONDS).build()
+        return object : ObserveTransport {
+            @Volatile private var call: okhttp3.Call? = null
+            @Volatile private var stopped = false
+            private fun send(request: Request): JSONObject? {
+                if (stopped) throw java.io.IOException("stopped")
+                val active = bounded.newCall(request)
+                call = active
+                if (stopped) active.cancel()
+                try {
+                    active.execute().use { response ->
+                        if (response.code == 409) return null
+                        if (!response.isSuccessful) throw ApiFailure(response.code)
+                        val source = requireNotNull(response.body).source()
+                        if (source.request(190001)) throw java.io.IOException("command_response_too_large")
+                        return JSONObject(source.readUtf8())
+                    }
+                } finally { call = null }
+            }
+            override fun next(): JSONObject? = send(jobRequest("v1/commands/next", settings()).get().build())?.optJSONObject("command")
+            override fun result(body: JSONObject): Boolean = send(jobRequest("v1/commands/result", settings())
+                .post(body.toString().toRequestBody("application/json; charset=utf-8".toMediaType())).build()) != null
+            override fun cancel() { stopped = true; call?.cancel() }
+        }
     }
 
     fun evidence(job: String, stage: String, error: Exception, screen: JSONObject) {

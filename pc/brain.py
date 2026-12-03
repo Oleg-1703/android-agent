@@ -22,6 +22,8 @@ from meal_jobs import MealJobs, Emulator, validate_plan, validate_replace
 from meal_thread import MealThreads
 from nutrition import enrich, table, table_rows, fiber_table
 import telemetry
+import sqlite3
+from commands import Commands, local_request, MAX_SCREEN_BYTES
 import agent_look
 import agent_evidence
 import developer_inbox
@@ -705,6 +707,7 @@ nutrition or quantities; the executor reads them from the selected card.'''
         self.threads = MealThreads(cwd / "meal-thread.sqlite", cwd / "thread-images")
         self.library = FoodLibrary(cwd / "food-library.sqlite")
         self.jobs = MealJobs(cwd / "meal-jobs.sqlite", self.process_custom_meal)
+        self.commands = Commands(cwd / "commands.sqlite")
         self.phone_events = telemetry.PhoneEvents(telemetry.configure(cwd))
 
     def web_search(self, payload, schema, system):
@@ -1004,6 +1007,14 @@ nutrition or quantities; the executor reads them from the selected card.'''
         return result
 
     def service_actions(self):
+        if time.monotonic() >= getattr(self, "commands_cleanup_at", 0):
+            self.commands_cleanup_at = time.monotonic() + 60
+            try:
+                with self.commands.connect() as db:
+                    db.execute("BEGIN IMMEDIATE")
+                    self.commands.expire(db)
+            except (OSError, sqlite3.Error) as error:
+                telemetry.emit("command_cleanup", ok=False, err_class=type(error).__name__)
         with self.draft_lock:
             for key, value in list(self.drafts.items()):
                 if time.monotonic() - value["created"] > 900:
@@ -1041,6 +1052,26 @@ class Handler(BaseHTTPRequestHandler):
         self.connection.settimeout(30)
         if not self.authorized():
             self.respond(401, {"error": "unauthorized"})
+            return
+        if self.path in {"/v1/commands/enqueue", "/v1/commands/result"}:
+            if self.path.endswith("/enqueue") and not local_request(self.client_address[0], self.headers):
+                self.respond(403, {"error": "loopback_only"})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 1 <= length <= MAX_SCREEN_BYTES + 2048 or self.headers.get("Transfer-Encoding"):
+                    raise ValueError("invalid_result")
+                body = json.loads(self.rfile.read(length))
+                pairing = Commands.pairing(self.server.config["pairing_token"])
+                result = (self.server.commands.enqueue(pairing, body) if self.path.endswith("/enqueue")
+                          else self.server.commands.result(pairing, body))
+                self.respond(200, result)
+            except LookupError:
+                self.respond(409, {"error": "stale_result"})
+            except (ValueError, TypeError, AttributeError):
+                self.respond(400, {"error": "invalid_command"})
+            except (OSError, sqlite3.Error):
+                self.respond(503, {"error": "commands_unavailable"})
             return
         if self.path == "/v1/agent/evidence":
             try:
@@ -1239,6 +1270,16 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.authorized():
             self.respond(401, {"error": "unauthorized"})
+        elif self.path == "/v1/commands/next" or re.fullmatch(r"/v1/commands/[a-f0-9]{32}", self.path):
+            try:
+                pairing = Commands.pairing(self.server.config["pairing_token"])
+                if self.path.endswith("/next"):
+                    self.respond(200, {"command": self.server.commands.next(pairing)})
+                else:
+                    result = self.server.commands.get(pairing, self.path.rsplit("/", 1)[1])
+                    self.respond(200 if result else 404, result or {"error": "not_found"})
+            except (OSError, sqlite3.Error):
+                self.respond(503, {"error": "commands_unavailable"})
         elif re.fullmatch(r"/v1/jobs/[a-f0-9]{32,64}", self.path):
             result = self.server.jobs.get(self.path.rsplit("/", 1)[1])
             self.respond(200 if result is not None else 404, result or {"error": "not_found"})
