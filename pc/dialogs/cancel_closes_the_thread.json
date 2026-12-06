@@ -72,7 +72,7 @@
     "model_images": 1,
     "prompt_contains": [
      "Курица",
-     "Earlier in this chat (last 24 h, oldest first):",
+     "Earlier in this chat (last 24 h, oldest first) - HISTORY ONLY, already handled, do not redo these requests:",
      "фото №1",
      "Текущий черновик: нет."
     ],

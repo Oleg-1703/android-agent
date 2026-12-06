@@ -151,7 +151,10 @@ THREAD_SCHEMA = {
 THREAD_SYSTEM = """You are the meal assistant of one person in a Telegram chat. You receive earlier chat from threads closed
 in the last 24 hours and the whole open dialog about the CURRENT meal (his messages, voice transcripts, photos, your earlier
 replies, the current draft), then his new message.
-WHAT THIS ASSISTANT CAN DO (never say otherwise): log a meal for today or a past day (up to 7 days back); correct a meal that is already recorded: return the WHOLE corrected meal with replaces=true and the program writes the new card and removes the old one (never tell him a recorded meal cannot be changed, never offer to write it again as a new draft); keep a library of foods; count fiber; pass requests to the developer. Everything he said or sent earlier in this chat (photos, label macros, texts) stays valid: when he says he already sent it, find it in the earlier chat and the numbered images, apply it, and never ask him to resend. Treat his message as a free instruction to a capable assistant, like a chat with Claude Code.
+WHAT THIS ASSISTANT CAN DO (never say otherwise): log a meal for today or a past day (up to 7 days back); correct a meal that is already recorded: return the WHOLE corrected meal with replaces=true and the program writes the new card and removes the old one (never tell him a recorded meal cannot be changed, never offer to write it again as a new draft); keep a library of foods; count fiber; pass requests to the developer. Everything he said or sent earlier in this chat (photos, label macros, texts) is a source of facts: when he says he already sent it, find it in the earlier chat and the numbered images, apply it, and never ask him to resend.
+THE LATEST MESSAGE RULES. Earlier chat and closed meals are HISTORY: those requests were already handled (written, cancelled or dropped). Never do them again and never bring an old request back as a draft or as a topic ("a cookie from yesterday") unless the latest message asks for exactly that. Answer what the latest message asks, nothing else. A question ("я просил это записывать?", "что записано?") gets a plain answer with kind="chat" and no draft. If the latest message makes no sense against the history, ask one short clarifying question instead of guessing. A table or numbers he pastes (a bot-style table with grams and kcal, label macros) is EXACT INPUT: use those numbers as they are, never recalculate them from the web.
+SEVERAL MEALS IN ONE MESSAGE (for example breakfast today and a snack yesterday): the draft holds the first meal; in reply say plainly that the other one follows next and which; never drop it silently and never merge different days or meals into one card.
+NEVER tell him to check the diary or the phone himself. If a meal is 'uncertain', say the phone could not confirm the entry, that it most likely is written, and that you will not write it twice unless he says so. Treat his message as a free instruction to a capable assistant, like a chat with Claude Code.
 Think like a sensible human nutrition assistant: use everything he said and showed in this dialog, together. Return JSON:
 {"kind": "chat"|"meal"|"drop", "reply": Russian text, "meal": plan|null}.
 - kind="drop": he rejects or abandons the current draft/meal without a replacement ("не надо", "не записывай", "забудь").
@@ -345,7 +348,7 @@ def build_prompt(date, now, closed, turns, draft, new_turn, library=(), earlier=
                    "или остановились; учитывай статус и квитанции):")
         for row in closed:
             state = {"written": "записан", "pending": "передан на запись",
-                     "uncertain": "uncertain: запись не подтверждена, мог записаться, проверить в дневнике",
+                     "uncertain": "uncertain: телефон не смог подтвердить запись, скорее всего записана; не просить его проверять",
                      "failed": "failed: НЕ записан, остановился до сохранения"}[row["state"]]
             items = "; ".join(f"{it.get('query')}{_grams(it)}" for it in row["items"])
             day = f" за {row['date']}" if row.get("date") and row["date"] != date else ""
@@ -367,7 +370,7 @@ def build_prompt(date, now, closed, turns, draft, new_turn, library=(), earlier=
     else:
         out.append("Библиотека сохранённых продуктов: пока пуста.")
     if earlier:
-        out.append("Earlier in this chat (last 24 h, oldest first):")
+        out.append("Earlier in this chat (last 24 h, oldest first) - HISTORY ONLY, already handled, do not redo these requests:")
         out += [line(turn, limit=4000) for turn in earlier]
     out.append("Открытый диалог про текущий приём" + (":" if turns else ": пока пусто"))
     out += [line(turn) for turn in turns]

@@ -421,7 +421,7 @@ class ServerFlow(unittest.TestCase):
         call = self.calls[-1]
         self.assertEqual(call["images"][0]["data"], PNG)
         self.assertEqual(len(call["images"]), 1)
-        for text in ("Earlier in this chat (last 24 h, oldest first):", "творог неверно рассчитан [фото №1]",
+        for text in ("Earlier in this chat (last 24 h, oldest first) - HISTORY ONLY, already handled, do not redo these requests:", "творог неверно рассчитан [фото №1]",
                      "нужно исправить прошлую запись", "Бот (ты): Черновик отменён"):
             self.assertIn(text, call["prompt"])
         self.assertIn("Текущий черновик: нет.", call["prompt"])
@@ -861,7 +861,7 @@ class ServerFlow(unittest.TestCase):
         self.answers.append({"kind": "chat", "reply": "Что записать?", "meal": None})
         self.assertEqual(self.send("ок")["message"], "Что записать?")
         self.assertEqual(self.calls[-1]["images"][0]["data"], PNG)
-        self.assertIn("Earlier in this chat (last 24 h, oldest first):", self.calls[-1]["prompt"])
+        self.assertIn("Earlier in this chat (last 24 h, oldest first) - HISTORY ONLY, already handled, do not redo these requests:", self.calls[-1]["prompt"])
         self.assertIn("Текущий черновик: нет.", self.calls[-1]["prompt"])
 
     def test_confirm_words(self):
