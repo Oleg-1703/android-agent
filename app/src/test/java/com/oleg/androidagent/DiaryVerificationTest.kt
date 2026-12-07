@@ -28,11 +28,49 @@ class DiaryVerificationTest {
     }
     @Test fun incompleteOrDifferentContextFails() {
         assertFalse(verify(listOf(old, banana), false))
-        assertFalse(DiaryVerification.addedExactly(before.copy(complete = false), before.copy(entries = listOf(old, banana)), preview))
         assertFalse(DiaryVerification.addedExactly(before, before.copy(meal = "dinner", entries = listOf(old, banana)), preview))
         assertFalse(DiaryVerification.addedExactly(before, before.copy(date = "2026-11-17", entries = listOf(old, banana)), preview))
     }
     @Test fun decimalCommaAndEquivalentGramsAreAccepted() { assertTrue(verify(listOf(old, banana.copy(portion = "1,0 г")))) }
+    private val cardName = "Snack: Chocolate and cottage cheese"
+    private val cardPreview = "$cardName: 89 g\n172 ккал; Б 10, Ж 8, У 15"
+    private val card = DiaryEntry(cardName, "89 г", "172")
+    private fun verifyIncomplete(entries: List<DiaryEntry>, after: DiarySnapshot = before.copy(entries = entries)) =
+        DiaryVerification.addedExactly(before.copy(entries = emptyList(), complete = false), after, cardPreview)
+
+    @Test fun incompleteBeforeAcceptsOneMatchingCard() {
+        assertTrue(verifyIncomplete(listOf(old, card)))
+        assertTrue(verifyIncomplete(listOf(card.copy(name = "  SNACK:\u00a0 Chocolate  and cottage cheese  "))))
+        assertTrue(verifyIncomplete(listOf(card.copy(name = "Snack: Chocolate and cot…"))))
+        assertTrue(verifyIncomplete(listOf(card.copy(name = "$cardName extended"))))
+        assertTrue(verifyIncomplete(listOf(card.copy(portion = "89.5 g", calories = "173"))))
+        assertTrue(verifyIncomplete(listOf(card.copy(portion = "1 порция"))))
+        assertTrue(DiaryVerification.addedExactly(before.copy(complete = false), before.copy(entries = listOf(banana)), preview))
+    }
+    @Test fun incompleteBeforeRejectsMissingOrMismatchedCard() {
+        assertFalse(verifyIncomplete(emptyList()))
+        for (row in listOf(old, card.copy(name = "Different card"), card.copy(name = "Snack: Chocolate"),
+            card.copy(name = ""), card.copy(portion = "89.51 g"), card.copy(calories = "173.01"),
+            card.copy(portion = "89 g / 90 g"), card.copy(portion = ""))) {
+            assertFalse(row.toString(), verifyIncomplete(listOf(row)))
+        }
+        assertFalse(DiaryVerification.addedExactly(before.copy(complete = false),
+            before.copy(entries = listOf(banana.copy(portion = "1 порция"))), preview))
+    }
+    @Test fun incompleteBeforeRejectsTwoMatchingCards() {
+        assertFalse(verifyIncomplete(listOf(card, card.copy(name = "Snack: Chocolate and cot…"))))
+    }
+    @Test fun incompleteBaselineStillRequiresCompleteMatchingContext() {
+        assertFalse(verifyIncomplete(listOf(card), before.copy(entries = listOf(card), complete = false)))
+        assertFalse(verifyIncomplete(listOf(card), before.copy(entries = listOf(card), date = "2026-11-17")))
+        assertFalse(verifyIncomplete(listOf(card), before.copy(entries = listOf(card), meal = "dinner")))
+        assertNull(DiaryVerification.added(before.copy(complete = false), before.copy(entries = listOf(card))))
+    }
+    @Test fun completeBeforeStillRequiresExactDeltaWithoutNameMatching() {
+        assertTrue(DiaryVerification.addedExactly(before, before.copy(entries = listOf(old, card.copy(name = "Other"))), cardPreview))
+        assertFalse(DiaryVerification.addedExactly(before, before.copy(entries = listOf(card)), cardPreview))
+        assertFalse(DiaryVerification.addedExactly(before, before.copy(entries = listOf(old, card, card)), cardPreview))
+    }
     @Test fun observedCalorieTargetPercentageIsAccepted() {
         assertTrue(DiaryVerification.addedExactly(before, before.copy(entries = listOf(old, banana)), preview.replace("1 ккал", "1 (0%) ккал")))
     }

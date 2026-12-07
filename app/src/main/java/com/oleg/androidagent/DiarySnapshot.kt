@@ -75,16 +75,30 @@ object DiaryVerification {
 
     @Suppress("UNUSED_PARAMETER")
     fun addedExactly(before: DiarySnapshot, after: DiarySnapshot, preview: String, screenName: String? = null): Boolean {
-        val row = added(before, after)?.singleOrNull() ?: return false
+        if (!after.complete || before.date != after.date || before.meal != after.meal) return false
         val lines = preview.lines()
         val approvedGrams = grams(lines.firstOrNull()?.substringAfterLast(':') ?: return false) ?: return false
         val approvedCalories = calories(lines.getOrNull(1)?.substringBefore(';') ?: return false) ?: return false
-        val actualCalories = calories(row.calories) ?: return false
-        // An unknown portion wording does not undo the proof: one new row in this meal and day with the approved calories.
-        // Any weight written in grams must parse and agree. Tiny calorie values prove too little on their own.
-        val portion = if (weight.containsMatchIn(row.portion)) gramsMatch(row.portion, approvedGrams)
-            else row.portion.isNotBlank() && approvedCalories >= java.math.BigDecimal(20)
-        return portion && (actualCalories - approvedCalories).abs() <= java.math.BigDecimal.ONE
+        fun matchesNumbers(row: DiaryEntry): Boolean {
+            val actualCalories = calories(row.calories) ?: return false
+            // Any weight written in grams must parse and agree. Tiny calories cannot prove an unknown portion.
+            val portion = if (weight.containsMatchIn(row.portion)) gramsMatch(row.portion, approvedGrams)
+                else row.portion.isNotBlank() && approvedCalories >= java.math.BigDecimal(20)
+            return portion && (actualCalories - approvedCalories).abs() <= java.math.BigDecimal.ONE
+        }
+        if (before.complete) return added(before, after)?.singleOrNull()?.let(::matchesNumbers) ?: false
+
+        // Without a complete baseline, require a unique card identity as well as its nutrition.
+        fun normalizedName(value: String) = value.trim().removeSuffix("…").removeSuffix("...").trim()
+            .replace(Regex("[\\s\\p{Zs}]+"), " ").lowercase(java.util.Locale.ROOT)
+        val approvedName = normalizedName(lines.first().substringBeforeLast(':', ""))
+        if (approvedName.isEmpty()) return false
+        return after.entries.count { row ->
+            val name = normalizedName(row.name)
+            val sameName = name == approvedName || (minOf(name.length, approvedName.length) >= 20 &&
+                (name.startsWith(approvedName) || approvedName.startsWith(name)))
+            sameName && matchesNumbers(row)
+        } == 1
     }
 }
 

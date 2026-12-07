@@ -20,29 +20,29 @@ class ChatUxTest {
     @Test fun draftMatchesTheAgreedLayout() {
         val html = MealTable.html(sample, "Обед — проверь расчёт", "заметка", MealTable.QUESTION)
         val expected = "<b>Обед — проверь расчёт</b>\n<pre>" + listOf(
-            "Позиция       г  ккал    Б    Ж    У",
-            "Пюре*       200   180  4.0  6.0 28.0",
-            "Котлета*    100   250 15.0 18.0  5.0",
-            "─".repeat(36),
-            "Итого       300   430 19.0 24.0 33.0").joinToString("\n") +
+            "Позиция    г ккал    Б    Ж    У",
+            "Пюре*    200  180  4.0  6.0 28.0",
+            "Котлета* 100  250 15.0 18.0  5.0",
+            "─".repeat(32),
+            "Итого    300  430 19.0 24.0 33.0").joinToString("\n") +
             "</pre>\n* оценка\n<i>заметка</i>\n\nЗаписать так? Нажми ✅ или скажи, что поправить."
         assertEquals(expected, html)
     }
 
     @Test fun longNamesAreTruncatedAndAlignmentHolds() {
         val html = MealTable.html(table(row("Куриная грудка на гриле", "150", 247, 46.5, 5.4, 0.0, true)), "t")
-        val line = html.lines().first { it.startsWith("Куриная г") }
-        assertTrue(line, line.startsWith("Куриная г…*"))
-        assertEquals(11, line.indexOf("…*") + 2)
+        val line = html.lines().first { it.startsWith("Курина") }
+        assertTrue(line, line.startsWith("Курина…*"))
+        assertEquals(8, line.indexOf("…*") + 2)
         val widths = html.substringAfter("<pre>").substringBefore("</pre>").lines().map { it.length }
         assertEquals(widths.first(), widths.last())
     }
 
     @Test fun everyDynamicStringIsEscaped() {
-        val html = MealTable.html(table(row("<u>Т&Т</u>", "100", 50, 1.0, 1.0, 1.0)), "Обед <script>", "a < b && c > d", "q?", listOf("http://x.test/?a=1&b=<2>"))
+        val html = MealTable.html(table(row("<u>Т&Т", "100", 50, 1.0, 1.0, 1.0)), "Обед <script>", "a < b && c > d", "q?", listOf("http://x.test/?a=1&b=<2>"))
         assertFalse(html.contains("<script>"))
         assertFalse(html.contains("<u>"))
-        assertTrue(html.contains("&lt;u&gt;Т&amp;Т&lt;/u&gt;"))
+        assertTrue(html.contains("&lt;u&gt;Т&amp;Т"))
         assertTrue(html.contains("<i>a &lt; b &amp;&amp; c &gt; d</i>"))
         assertTrue(html.contains("http://x.test/?a=1&amp;b=&lt;2&gt;"))
         assertEquals(1, Regex("<pre>").findAll(html).count())

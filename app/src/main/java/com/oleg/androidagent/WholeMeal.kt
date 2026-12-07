@@ -28,13 +28,8 @@ object WholeMeal {
             }
             nutrition.put(key, total.setScale(6, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString())
         }
-        val meal = when (plan.getString("meal")) {
-            "breakfast" -> "Завтрак"
-            "lunch" -> "Обед"
-            "dinner" -> "Ужин"
-            else -> "Перекус"
-        }
-        val name = "$meal: " + custom.joinToString(" + ") { it.getString("query") }
+        // The meal type only says where to write; the card gets a plain name of what was eaten.
+        val name = custom.joinToString(" + ") { it.getString("query") }
         val combined = JSONObject().put("query", name.take(150)).put("grams", grams.stripTrailingZeros().toPlainString())
             .put("source", if (custom.any { it.optString("source") == "estimate" }) "estimate" else "user")
             .put("nutrition", nutrition)

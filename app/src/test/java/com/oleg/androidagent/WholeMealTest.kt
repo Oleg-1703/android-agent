@@ -68,7 +68,7 @@ class WholeMealTest {
         val request = plan(food("Rice", "100", "100", "130"), roll, food("Fish", "100", "100", "160"))
         val result = WholeMeal.items(request)
         assertEquals(2, result.size)
-        assertEquals("Обед: Rice + Fish", result[0].getString("query"))
+        assertEquals("Rice + Fish", result[0].getString("query"))
         assertEquals("290", result[0].getJSONObject("nutrition").getString("calories"))
         assertSame(roll, result[1])
         assertEquals("Ролл цезарь Small Food", result[1].getString("query"))
@@ -77,7 +77,7 @@ class WholeMealTest {
     @Test fun leadingSeparateItemStaysFirstAndCombinedCardTakesTheFirstMergeablePosition() {
         val roll = separate(food("Roll", "100", "100", "200"))
         val result = WholeMeal.items(plan(roll, food("Rice", "100", "100", "130"), food("Fish", "100", "100", "160")))
-        assertEquals(listOf("Roll", "Обед: Rice + Fish"), result.map { it.getString("query") })
+        assertEquals(listOf("Roll", "Rice + Fish"), result.map { it.getString("query") })
     }
     @Test fun theMergeSizeRuleCountsOnlyNonSeparateItems() {
         val roll = separate(food("Roll", "100", "100", "200"))

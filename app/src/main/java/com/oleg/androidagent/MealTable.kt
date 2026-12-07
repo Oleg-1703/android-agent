@@ -4,7 +4,7 @@ import org.json.JSONObject
 
 /** Telegram-HTML view of the PC's structured per-item table. Pure: no I/O, every dynamic string is escaped. */
 object MealTable {
-    private const val NAME = 11
+    private const val NAME = 8
     private const val LIMIT = 4000
     /** Prefix of a message string whose body is Telegram HTML; stripped by [unmark] right before sending. */
     private const val MARK = "\u0001html\u0001"
@@ -50,7 +50,7 @@ object MealTable {
         val head = Line("Позиция", "г", "ккал", "Б", "Ж", "У")
         val all = lines + sum + head
         val gw = maxOf(3, all.maxOf { it.grams.length })
-        val kw = maxOf(5, all.maxOf { it.kcal.length })
+        val kw = maxOf(4, all.maxOf { it.kcal.length })
         val pw = maxOf(4, all.maxOf { it.p.length })
         val fw = maxOf(4, all.maxOf { it.f.length })
         val cw = maxOf(4, all.maxOf { it.c.length })
