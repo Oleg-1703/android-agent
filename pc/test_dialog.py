@@ -68,7 +68,7 @@ class Table(unittest.TestCase):
         meal["items"][1]["source_url"] = "https://www.mars.com/snickers"
         text = table(meal)
         self.assertIn("1. Котлеты - 335 г: 670 ккал, Б 50.2 / Ж 33.5 / У 33.5 [этикетка]", text)
-        self.assertIn("2. Сникерс - 26 г: 127 ккал, Б 2.3 / Ж 6.2 / У 15.6 [сайт www.mars.com]", text)
+        self.assertIn("2. Сникерс - 26 г: 127 ккал, Б 2.3 / Ж 6.2 / У 15.6 [сайт]", text)
         self.assertIn("Итого 361 г: 797 ккал, Б 52.6 / Ж 39.7 / У 49.1", text)
 
     def test_unresolved_estimate_is_flagged_and_existing_is_excluded(self):
@@ -614,7 +614,7 @@ class ServerFlow(unittest.TestCase):
         second = self.send("картошки больше, 300")
         self.assertEqual(self.searches, [])
         self.assertEqual(second["status"], "failed")
-        self.assertIn("[сайт www.mars.com]", second["message"])
+        self.assertIn("[сайт]", second["message"])
 
     def dated(self, date, *items):
         answer = meal_answer(*(items or [grams_item("Снек", "40", "label", "stated")]))

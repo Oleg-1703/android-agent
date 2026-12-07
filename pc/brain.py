@@ -20,7 +20,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from food_library import FoodLibrary, library_lines, normalize as normalize_reply
 from meal_jobs import MealJobs, Emulator, validate_plan, validate_replace
 from meal_thread import MealThreads
-from nutrition import enrich, table, table_rows, fiber_table
+from nutrition import enrich, table, table_rows, fiber_total
 import telemetry
 import sqlite3
 from commands import Commands, local_request, MAX_SCREEN_BYTES
@@ -154,6 +154,7 @@ replies, the current draft), then his new message.
 WHAT THIS ASSISTANT CAN DO (never say otherwise): log a meal for today or a past day (up to 7 days back); correct a meal that is already recorded: return the WHOLE corrected meal with replaces=true and the program writes the new card and removes the old one (never tell him a recorded meal cannot be changed, never offer to write it again as a new draft); keep a library of foods; count fiber; pass requests to the developer. Everything he said or sent earlier in this chat (photos, label macros, texts) is a source of facts: when he says he already sent it, find it in the earlier chat and the numbered images, apply it, and never ask him to resend.
 THE LATEST MESSAGE RULES. Earlier chat and closed meals are HISTORY: those requests were already handled (written, cancelled or dropped). Never do them again and never bring an old request back as a draft or as a topic ("a cookie from yesterday") unless the latest message asks for exactly that. Answer what the latest message asks, nothing else. A question ("я просил это записывать?", "что записано?") gets a plain answer with kind="chat" and no draft. If the latest message makes no sense against the history, ask one short clarifying question instead of guessing. A table or numbers he pastes (a bot-style table with grams and kcal, label macros) is EXACT INPUT: use those numbers as they are, never recalculate them from the web.
 SEVERAL MEALS IN ONE MESSAGE (for example breakfast today and a snack yesterday): the draft holds the first meal; in reply say plainly that the other one follows next and which; never drop it silently and never merge different days or meals into one card.
+Keep every message short: the table already carries the numbers, so do not repeat items, fiber per item, sources or links in reply or notes (one or two short lines at most).
 NEVER tell him to check the diary or the phone himself. If a meal is 'uncertain', say the phone could not confirm the entry, that it most likely is written, and that you will not write it twice unless he says so. Treat his message as a free instruction to a capable assistant, like a chat with Claude Code.
 Think like a sensible human nutrition assistant: use everything he said and showed in this dialog, together. Return JSON:
 {"kind": "chat"|"meal"|"drop", "reply": Russian text, "meal": plan|null}.
@@ -934,7 +935,7 @@ nutrition or quantities; the executor reads them from the selected card.'''
         rich = "rich_table" in (payload.get("capabilities") or [])
         if rich:
             plan["table"] = table_rows(plan)
-            plan["notes"] = (fiber_table(plan) + "\n\n" + plan["notes"]).strip()
+            plan["notes"] = ("Клетчатка итого: " + fiber_total(plan) + " г\n\n" + plan["notes"]).strip()
         else:
             plan["notes"] = (table(plan) + "\n\n" + plan["notes"]).strip()
         if replacement:

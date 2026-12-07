@@ -105,9 +105,9 @@ class Fiber(unittest.TestCase):
         with patch.object(brain, 'duplicate_of', return_value=None):
             response = server.propose('thread', 'a' * 64, plan, None, [],
                                       dict(date=plan['date'], capabilities=['rich_table']), 1, True)
-        self.assertIn('Кл 8.2', response['message'])
+        self.assertIn('Клетчатка итого: 8.2', response['message'])
         stored = server.threads.set_draft.call_args.args[1]
-        self.assertIn('Кл 8.2', stored['notes'])
+        self.assertIn('Клетчатка итого: 8.2', stored['notes'])
         self.assertEqual(stored['table']['rows'][0]['fiber'], '8.2')
 
     def test_job_storage_claim_and_repeated_receipt_preserve_optional_fiber(self):

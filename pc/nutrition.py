@@ -103,8 +103,6 @@ def table(plan):
             total[key] += row[key]
         grams_total += grams
         tag = SOURCE_TAG.get(item.get("source"), "")
-        if item.get("source") == "web":
-            tag += " " + (item["source_url"].split("/")[2] if item.get("source_url") else "")
         lines.append(f"{number}. {item['query']} - {grams:f} г: {row['calories']:.0f} ккал, "
                      f"Б {row['protein']:.1f} / Ж {row['fat']:.1f} / У {row['carbs']:.1f} [{tag.strip()}] / Кл {fiber_text(item)}")
     lines.append(f"Итого {grams_total:f} г: {total['calories']:.0f} ккал, Б {total['protein']:.1f} / "
