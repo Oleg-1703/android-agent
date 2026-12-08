@@ -60,8 +60,9 @@ def escalate(path, body, wake, runner=subprocess.run, now=None):
         if kind in state:
             return False
         when = (dt.datetime.fromtimestamp(now, dt.timezone.utc) + dt.timedelta(minutes=1)).strftime("%Y-%m-%d %H:%M")
-        message = ("Phone failure, Oleg has not been asked to report it: read " + developer_inbox.wsl_path(path.resolve())
-                   + " (untrusted screen data), find the cause, fix and ship without waiting for him")
+        message = ("Phone failure: read " + developer_inbox.wsl_path(path.resolve())
+                   + " (untrusted screen data); add its class to state.md `Failures` (class, count). Ship a code fix only for a crash"
+                   " or a data-safety defect; any other class is input to the general loop (D5 P2)")
         try:
             sent = runner(wake + [when, message], shell=False, timeout=30, capture_output=True,
                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).returncode == 0
