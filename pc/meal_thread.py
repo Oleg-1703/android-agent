@@ -136,6 +136,7 @@ class MealThreads:
                               "AND closed>? ORDER BY closed DESC", (now - hours * 3600,)).fetchall()
             out = []
             for thread, closed, state, job, meal in rows:
+                resolved = None
                 if state == "prepared" and job and job_state:
                     resolved = job_state(job)
                     if resolved == "complete":
@@ -153,7 +154,8 @@ class MealThreads:
                 items = data.get("plan", {}).get("items", data.get("items", []))
                 out.append({"closed": closed, "meal": data.get("meal", "other"), "date": data.get("plan", {}).get("date"), "items": items,
                             "written_names": [name for name in written if name], "job": job, "receipts": result.get("receipts", []),
-                            "state": {"logged": "written", "uncertain": "uncertain", "failed": "failed"}.get(state, "pending")})
+                            "state": "queued" if state == "prepared" and resolved == "prepared" and now - closed > 90 else
+                            {"logged": "written", "uncertain": "uncertain", "failed": "failed"}.get(state, "pending")})
         return out
 
     def reopen(self, job, text, now=None):

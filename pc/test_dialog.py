@@ -205,6 +205,15 @@ class Store(unittest.TestCase):
         self.assertEqual([(row["items"][0]["query"], row["state"]) for row in rows], [("p", "pending"), ("f", "failed"), ("u", "uncertain"), ("w", "written")])
         self.assertEqual(threads.closed_meals(5000 + 7 * 3600, hours=6, job_state=states.get), [])
 
+    def test_unclaimed_job_is_queued_not_recorded(self):
+        threads = self.store()
+        thread = threads.open_thread(1000)
+        threads.close(thread, "prepared", now=1001, job="q", meal={"meal": "dinner", "items": [{"query": "Курица"}]})
+        row = threads.closed_meals(1200, job_state=lambda job: "prepared")[0]
+        self.assertEqual(row["state"], "queued")
+        self.assertIsNone(brain.duplicate_of({"meal": "dinner", "items": [{"query": "Курица"}]}, [row], 1200))
+        self.assertEqual(threads.closed_meals(1030, job_state=lambda job: "prepared")[0]["state"], "pending")
+
     def prepared(self, threads, job="j1", now=1000):
         thread = threads.open_thread(now)
         threads.add_turn(thread, "user", "обед", now=now + 1)

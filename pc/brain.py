@@ -349,6 +349,8 @@ def build_prompt(date, now, closed, turns, draft, new_turn, library=(), earlier=
                    "или остановились; учитывай статус и квитанции):")
         for row in closed:
             state = {"written": "записан", "pending": "передан на запись",
+                     "queued": "в очереди: телефон ещё НЕ взял задание, НЕ записан (обычно выключены специальные возможности Android Agent или телефон недоступен). "
+                               "Скажи ему это одной фразой, не говори «уже записано» и не отказывайся записывать снова",
                      "uncertain": "uncertain: телефон не смог подтвердить запись, скорее всего записана; не просить его проверять",
                      "failed": "failed: НЕ записан, остановился до сохранения"}[row["state"]]
             items = "; ".join(f"{it.get('query')}{_grams(it)}" for it in row["items"])
@@ -394,7 +396,7 @@ def duplicate_of(plan, closed, now):
     """The closed meal of the last 3 h with the same day and meal type and >=50% equal item queries, else None."""
     names = [normalize_reply(it.get("query", "")) for it in plan.get("items", [])]
     for row in closed:
-        if (row["state"] == "failed" and not row.get("written_names")) or now - row["closed"] > DUPLICATE_HOURS * 3600 or row["meal"] != plan.get("meal"):
+        if (row["state"] in {"failed", "queued"} and not row.get("written_names")) or now - row["closed"] > DUPLICATE_HOURS * 3600 or row["meal"] != plan.get("meal"):
             continue
         if row.get("date") and plan.get("date") and row["date"] != plan["date"]:
             continue
