@@ -44,6 +44,9 @@ object DiaryVerification {
     private val servings = Regex("^[\\s\\p{Zs}]*([0-9½¼¾⅓⅔][0-9½¼¾⅓⅔./ \\u00a0]*?)[\\s\\p{Zs}]*[x×х][\\s\\p{Zs}]*([0-9]+(?:[.,][0-9]+)?[\\s\\p{Zs}]*[gг])(?:,[\\s\\p{Zs}]+(.+))?$")
     /** A diary row's total weight. FatSecret also writes servings: «2 1/2 x 100g, 250 г» (the last part is the total). */
     fun rowGrams(value: String): java.math.BigDecimal? {
+        val gramToken = "[0-9¼½¾⅐⅑⅒⅓⅔⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞↉][0-9¼½¾⅐⅑⅒⅓⅔⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞↉.,/\\s\\p{Zs}]*[gг]"
+        val pair = Regex("($gramToken),[\\s\\p{Zs}]*($gramToken)", RegexOption.IGNORE_CASE).matchEntire(value.trim())
+        if (pair != null) return grams(pair.groupValues[1])?.let { first -> grams(pair.groupValues[2])?.takeIf { it.compareTo(first) == 0 } }
         val match = servings.matchEntire(value.trim()) ?: return grams(value)
         val (count, unit, total) = match.destructured
         val product = grams("$count g")?.let { n -> grams(unit)?.multiply(n, java.math.MathContext.DECIMAL128) } ?: return null

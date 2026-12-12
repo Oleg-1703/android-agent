@@ -95,4 +95,96 @@ class RecoveryTest {
         try { Recovery.run("", "", { throw InterruptedException() }, { reply("done") }, { false }); fail() }
         catch (_: InterruptedException) { }
     }
+    @Test fun successfulStepSettlesTransientMissingAndOtherWindows() {
+        for (transient in listOf(null, screen().put("package", "other"))) {
+            var observations = 0
+            var advice = 0
+            val sleeps = mutableListOf<Long>()
+            val exits = mutableListOf<String>()
+            assertTrue(Recovery.run("", "", { if (++observations == 2) transient else screen() },
+                { if (++advice == 1) reply("back") else reply("done") }, { true },
+                sleep = { sleeps.add(it) }, onExit = { exits.add(it) }))
+            assertEquals(3, observations)
+            assertEquals(listOf(1000L), sleeps)
+            assertEquals(listOf("done"), exits)
+        }
+    }
+    @Test fun unsettledWindowsStopAfterThreeRetriesWithoutRepeatingTheStep() {
+        for (missing in listOf(null, screen().put("package", "other"))) {
+            var observations = 0
+            var performed = 0
+            var advice = 0
+            val sleeps = mutableListOf<Long>()
+            val exits = mutableListOf<String>()
+            assertFalse(Recovery.run("", "", { if (++observations == 1) screen() else missing },
+                { advice++; reply("back") }, { performed++; true },
+                sleep = { sleeps.add(it) }, onExit = { exits.add(it) }))
+            assertEquals(5, observations)
+            assertEquals(1, performed)
+            assertEquals(1, advice)
+            assertEquals(listOf(1000L, 1000L, 1000L), sleeps)
+            assertEquals(listOf(if (missing == null) "observe_null" else "other_package"), exits)
+        }
+    }
+    @Test fun everyExitReasonIsReportedExactlyOnce() {
+        for (reason in listOf("done", "give_up", "observe_null", "other_package", "advice_error",
+            "advice_timeout", "no_action", "deadline", "exception", "steps_exhausted")) {
+            var ticks = 0
+            val exits = mutableListOf<String>()
+            val result = Recovery.run("", "", {
+                when (reason) {
+                    "observe_null" -> null
+                    "other_package" -> screen().put("package", "other")
+                    "exception" -> throw IllegalStateException("observe failed")
+                    else -> screen()
+                }
+            }, {
+                when (reason) {
+                    "advice_error" -> JSONObject().put("error", "offline")
+                    "no_action" -> JSONObject()
+                    "steps_exhausted" -> reply("forbidden")
+                    "advice_timeout" -> { java.util.concurrent.CountDownLatch(1).await(); reply("done") }
+                    else -> reply(reason)
+                }
+            }, { fail("No step expected"); false }, clock = {
+                ticks++
+                when {
+                    ticks == 1 -> 0L
+                    reason == "deadline" -> 90_000L
+                    reason == "advice_timeout" -> 89_999L
+                    else -> 0L
+                }
+            }, sleep = { fail("No settling expected") }, onExit = { exits.add(it) })
+            assertEquals(reason, reason == "done", result)
+            assertEquals(listOf(reason), exits)
+        }
+    }
+    @Test fun adviceExceptionsAndInterruptionsReportOneExit() {
+        val exits = mutableListOf<String>()
+        assertFalse(Recovery.run("", "", { screen() }, { throw java.io.IOException("offline") }, { false },
+            onExit = { exits.add(it) }))
+        assertEquals(listOf("advice_error"), exits)
+        exits.clear()
+        try {
+            Recovery.run("", "", { throw InterruptedException() }, { reply("done") }, { false },
+                onExit = { exits.add(it) })
+            fail("Interruption must propagate")
+        } catch (_: InterruptedException) { }
+        assertEquals(listOf("exception"), exits)
+    }
+    @Test fun settlingCannotExtendTheDeadlineAndFailedStepsDoNotSettle() {
+        var now = 0L
+        var observations = 0
+        val sleeps = mutableListOf<Long>()
+        val exits = mutableListOf<String>()
+        assertTrue(Recovery.run("", "", { if (++observations == 1) screen() else null }, { reply("back") },
+            { now = 89_500; true }, clock = { now }, sleep = { sleeps.add(it); now += it }, onExit = { exits.add(it) }))
+        assertEquals(listOf(500L), sleeps)
+        assertEquals(listOf("deadline"), exits)
+        observations = 0
+        exits.clear()
+        assertFalse(Recovery.run("", "", { if (++observations == 1) screen() else null }, { reply("back") },
+            { false }, sleep = { fail("Failed steps must not settle") }, onExit = { exits.add(it) }))
+        assertEquals(listOf("observe_null"), exits)
+    }
 }

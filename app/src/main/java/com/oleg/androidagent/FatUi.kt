@@ -41,10 +41,14 @@ class FatUi(private val context: Context, private val beforeCustomCommit: () -> 
         main { screenLease?.renew() }
     }
     override fun canRecover() = recoveryAdviser != null
+    private var recoveryExit = ""
+    override fun lastRecoveryExit() = recoveryExit
     override fun recover(goal: String, error: String): Boolean {
+        recoveryExit = "exception"
         check(Looper.myLooper() != Looper.getMainLooper())
-        val advise = recoveryAdviser ?: return false
-        return Recovery.run(goal, error, ::failureEvidence, advise, ::performRecovery, ::renewExecutionScreen)
+        val advise = recoveryAdviser ?: run { recoveryExit = "no_action"; return false }
+        return Recovery.run(goal, error, ::failureEvidence, advise, ::performRecovery, ::renewExecutionScreen,
+            onExit = { recoveryExit = it })
     }
     private fun performRecovery(step: Recovery.Step): Boolean {
         if (step.action == "wait") {

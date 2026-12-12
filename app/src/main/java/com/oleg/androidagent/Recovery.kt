@@ -67,51 +67,72 @@ internal object Recovery {
     }
 
     fun run(goal: String, error: String, observe: () -> JSONObject?, advise: (JSONObject) -> JSONObject,
-        perform: (Step) -> Boolean, renew: () -> Unit = {}, clock: () -> Long = { System.nanoTime() / 1_000_000 }): Boolean {
-        val deadline = clock() + 90_000
+        perform: (Step) -> Boolean, renew: () -> Unit = {}, clock: () -> Long = { System.nanoTime() / 1_000_000 },
+        sleep: (Long) -> Unit = Thread::sleep, onExit: (String) -> Unit = {}): Boolean {
+        var exitReason = "exception"
+        fun finish(reason: String, result: Boolean): Boolean { exitReason = reason; return result }
         val history = mutableListOf<String>()
         var performed = false
+        var settle = false
         try {
+            val deadline = clock() + 90_000
             repeat(5) {
-                if (clock() >= deadline) return performed
+                if (clock() >= deadline) return finish("deadline", performed)
                 renew()
-                val screen = observe() ?: return false
-                if (screen.optString("package") != PACKAGE) return false
+                var observed = observe()
+                if (settle) {
+                    for (attempt in 1..3) {
+                        if (observed?.optString("package") == PACKAGE) break
+                        val remaining = deadline - clock()
+                        if (remaining <= 0) return finish("deadline", performed)
+                        sleep(minOf(1000L, remaining))
+                        if (clock() >= deadline) return finish("deadline", performed)
+                        observed = observe()
+                    }
+                }
+                settle = false
+                if (clock() >= deadline) return finish("deadline", performed)
+                val screen = observed ?: return finish("observe_null", false)
+                if (screen.optString("package") != PACKAGE) return finish("other_package", false)
                 val task = "Восстанови экран FatSecret. Цель: ${goal.take(400)}. Ошибка: ${error.take(400)}. " +
                     "Уже сделано: ${history.joinToString("; ").take(500)}. " +
                     "Можно только закрывать всплывающие окна, ждать загрузки, идти назад, прокручивать, открывать дневник или вкладку Еда. " +
                     "Не сохраняй и не удаляй ничего. Ответь done, когда ожидаемому экрану ничего не мешает; give_up, если восстановление невозможно."
                 val body = JSONObject(screen.toString()).put("task", task.take(2000))
                 val remaining = deadline - clock()
-                if (remaining <= 0) return performed
+                if (remaining <= 0) return finish("deadline", performed)
                 // A slow adviser cannot extend the recovery's wall-clock budget or run on Android's main thread.
                 val call = FutureTask { advise(body) }
                 val worker = Thread(call, "screen-recovery-advice").apply { isDaemon = true; start() }
                 val reply = try { call.get(remaining, TimeUnit.MILLISECONDS) } catch (_: TimeoutException) {
-                    return false
+                    return finish("advice_timeout", false)
+                } catch (error: java.util.concurrent.ExecutionException) {
+                    if (!recoverable(error)) throw error
+                    return finish("advice_error", false)
                 } finally { call.cancel(true); worker.interrupt() }
-                if (reply.has("error")) return false
-                val action = reply.optJSONObject("action") ?: return false
+                if (reply.has("error")) return finish("advice_error", false)
+                val action = reply.optJSONObject("action") ?: return finish("no_action", false)
                 val kind = action.optString("action")
-                if (clock() >= deadline) return performed
-                if (kind == "done") return true
-                if (kind == "give_up") return false
+                if (clock() >= deadline) return finish("deadline", performed)
+                if (kind == "done") return finish("done", true)
+                if (kind == "give_up") return finish("give_up", false)
                 val step = allowed(action, screen)
                 if (step == null) history.add("${kind.take(40)}: отказано")
                 else {
                     renew()
-                    if (clock() >= deadline) return performed
-                    if (step.action == "wait" && deadline - clock() < 2000) return performed
+                    if (clock() >= deadline) return finish("deadline", performed)
+                    if (step.action == "wait" && deadline - clock() < 2000) return finish("deadline", performed)
                     val ok = perform(step)
                     if (ok) performed = true
+                    settle = ok
                     history.add("$kind: ${if (ok) "выполнено" else "пропущено"}")
                 }
             }
+            return finish("steps_exhausted", performed)
         } catch (error: Exception) {
             if (error is InterruptedException) throw error
             if (!recoverable(error)) throw error
             return false
-        }
-        return performed
+        } finally { onExit(exitReason) }
     }
 }

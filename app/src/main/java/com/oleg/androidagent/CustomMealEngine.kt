@@ -7,6 +7,7 @@ interface CustomMealScreen {
     fun renewExecutionScreen() {}
     fun canRecover(): Boolean = false
     fun recover(goal: String, error: String): Boolean = false
+    fun lastRecoveryExit(): String = ""
     /** The diary day every following call reads and writes; null = today. */
     fun useDate(date: LocalDate?) {}
     /** Best effort after a past-day write or read: leave the diary on today. */
@@ -215,7 +216,7 @@ class CustomMealEngine(private val store: StateStore, private val ui: CustomMeal
                     if (ok) ui.renewExecutionScreen()
                     ok
                 } finally {
-                    Telemetry.log("stage", req, ok, flags = mapOf("stage" to "recover"))
+                    Telemetry.log("stage", req, ok, flags = mapOf("stage" to "recover", "exit" to ui.lastRecoveryExit()))
                 }
             }
             onScreen()

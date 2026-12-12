@@ -152,4 +152,19 @@ class DiaryVerificationTest {
         assertFalse(verified("1 порция", "300"))
         assertFalse(verified("1 порция", "5", "Вода: 250 g\n5 ккал; Б 0г"))
     }
+    @Test fun singleServingRowsUseTheLastGramTokenOnly() {
+        for ((text, expected) in listOf("100g, 100 г" to "100", "73g, 73 г" to "73",
+            "100,5g, 100,5 г" to "100.5",
+            " 100\u00a0g,\u202f100\u00a0г " to "100", "1/2g, 1/2 г" to "0.5")) {
+            assertEquals(text, 0, expected.toBigDecimal().compareTo(DiaryVerification.rowGrams(text)))
+        }
+        assertFalse(DiaryVerification.gramsMatch("150g, 150 г", java.math.BigDecimal(100)))
+        for (text in listOf("100g, 100 г, 100g", "Brand 100g, 100 г", "100g, total 100 г",
+            "100g, 100 г extra", "100g / 100 г", "1/0g, 100 г")) {
+            assertNull(text, DiaryVerification.rowGrams(text))
+        }
+        val empty = before.copy(entries = emptyList())
+        assertTrue(DiaryVerification.addedExactly(empty,
+            empty.copy(entries = listOf(DiaryEntry("Meal", "100g, 100 г", "172"))), "Meal: 100 g\n172 ккал; Б 10"))
+    }
 }
