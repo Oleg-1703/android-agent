@@ -57,7 +57,23 @@ object TelegramCallbacks {
 class TelegramApi(private val token: String, private val client: OkHttpClient, private val clock: TelegramClock = TelegramClock()) {
     fun progress(chat: Long, text: String) {
         val bounded = client.newBuilder().callTimeout(3, java.util.concurrent.TimeUnit.SECONDS).build()
-        TelegramApi(token, bounded, clock).send(chat, text)
+        TelegramApi(token, bounded, clock).send(chat, text, silent = true)
+    }
+    /** One status message per execution, shared by all cards and search stages. */
+    fun progressMessage(chat: Long): (String) -> Unit {
+        val bounded = TelegramApi(token, client.newBuilder().callTimeout(3, java.util.concurrent.TimeUnit.SECONDS).build(), clock)
+        var messageId = 0L
+        return { text ->
+            try {
+                if (messageId > 0) {
+                    try { bounded.edit(chat, messageId, text) }
+                    catch (_: java.io.IOException) { messageId = bounded.send(chat, text, silent = true) }
+                } else messageId = bounded.send(chat, text, silent = true)
+            } catch (_: java.io.IOException) { /* Progress delivery must not interrupt a diary write. */ }
+        }
+    }
+    fun edit(chatId: Long, messageId: Long, text: String) {
+        call("editMessageText", mapOf("chat_id" to chatId.toString(), "message_id" to messageId.toString(), "text" to text.take(3500)))
     }
     init { require(token.matches(Regex("[0-9]+:[A-Za-z0-9_-]{20,}"))) { "Invalid Telegram bot token" } }
     private fun call(method: String, fields: Map<String, String>): JSONObject {
@@ -95,12 +111,15 @@ class TelegramApi(private val token: String, private val client: OkHttpClient, p
     )).objects("result")
     /** [parseMode] "HTML" only for text built by [MealTable]; it is kept in one chunk so a <pre> block is never cut. */
     /** Returns the id of the last message sent. A Telegram 400 on HTML (bad markup) falls back to the plain text, so a reply is never lost. */
-    fun send(chat: Long, text: String, confirm: Boolean = false, parseMode: String? = null, finish: Boolean = false): Long {
+    fun send(chat: Long, text: String, confirm: Boolean = false, parseMode: String? = null, finish: Boolean = false, silent: Boolean = false): Long {
         val chunks = if (parseMode == null) text.chunked(3500) else listOf(text.take(4000))
         var last = 0L
         chunks.forEach { chunk ->
             fun post(body: String, mode: String?) = call("sendMessage", mutableMapOf("chat_id" to chat.toString(), "text" to body,
-                "reply_markup" to (if (finish) finishButtons() else if (confirm) confirmButtons() else keyboard()).toString()).apply { if (mode != null) put("parse_mode", mode) })
+                "reply_markup" to (if (finish) finishButtons() else if (confirm) confirmButtons() else keyboard()).toString()).apply {
+                    if (mode != null) put("parse_mode", mode)
+                    if (silent) put("disable_notification", "true")
+                })
             val sent = try { post(chunk, parseMode) }
             catch (error: ApiFailure) { if (parseMode != null && error.status == 400) post(MealTable.plain(chunk), null) else throw error }
             last = sent.optJSONObject("result")?.optLong("message_id") ?: 0L

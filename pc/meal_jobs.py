@@ -17,7 +17,7 @@ import agent_evidence
 from barcodes import lookup
 
 
-SOURCES = {"user", "label", "estimate", "barcode", "existing", "saved", "web", "library"}
+SOURCES = {"user", "label", "estimate", "barcode", "existing", "saved", "web", "table", "library"}
 
 
 def validate_replace(value, plan):
@@ -47,6 +47,9 @@ def replacement_notice(value, deleted=False):
 
 
 def validate_plan(plan):
+    if "dish_name" in plan and (not isinstance(plan["dish_name"], str) or not 2 <= len(plan["dish_name"].strip()) <= 150
+                                or any(ord(c) < 32 for c in plan["dish_name"])):
+        raise ValueError("Некорректное название блюда.")
     if "replaces" in plan and type(plan["replaces"]) is not bool:
         raise ValueError("Некорректное исправление.")
     if "replace" in plan:

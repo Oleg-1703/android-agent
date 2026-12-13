@@ -279,7 +279,7 @@ class AgentService : Service() {
                         if (config.optBoolean("pc_consent") && MealBatch.eligible(message)) {
                             val batch = mutableListOf(message)
                             var acked = false
-                            MealBatch.ack(batch)?.let { telegram.send(owner, it); acked = true }
+                            MealBatch.ack(batch)?.let { telegram.send(owner, it, silent = true); acked = true }
                             val started = SystemClock.elapsedRealtime()
                             var deadline = started + MealBatch.graceMillis(batch)
                             var cancelled = false
@@ -322,7 +322,7 @@ class AgentService : Service() {
                             }
                             if (cancelled) accepted.remove(message.getLong("message_id"))
                             if (cancelled || !running) continue
-                            if (!acked) MealBatch.ack(batch)?.let { telegram.send(owner, it) }
+                            if (!acked) MealBatch.ack(batch)?.let { telegram.send(owner, it, silent = true) }
                             message.put("agent_batch", org.json.JSONArray(batch.map { org.json.JSONObject(it.toString()) }))
                         }
                         if (respond(message)) { running = false; break }

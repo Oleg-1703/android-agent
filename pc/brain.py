@@ -17,10 +17,10 @@ import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from food_library import FoodLibrary, library_lines, normalize as normalize_reply
+from food_library import FoodLibrary, library_lines, normalize as normalize_reply, normalize_lookup
 from meal_jobs import MealJobs, Emulator, validate_plan, validate_replace
 from meal_thread import MealThreads
-from nutrition import enrich, table, table_rows, fiber_total
+from nutrition import enrich, table, table_rows, fiber_total, estimate_notice, RETRY_SYSTEM, named_recipe_plan
 import telemetry
 import sqlite3
 from commands import Commands, local_request, MAX_SCREEN_BYTES
@@ -53,6 +53,7 @@ SCHEMA = {
             "required": ["query"],
         }},
         "replaces": {"type": "boolean"},
+        "dish_name": {"type": "string", "minLength": 2, "maxLength": 150},
         "question": {"type": "string"},
         "notes": {"type": "string"},
     }, "required": ["date", "meal", "items", "question"],
@@ -123,7 +124,7 @@ Always question='' and items populated when there is enough information.
 
 MEAL_PLAN = {
     "type": "object", "additionalProperties": False,
-    "properties": {k: SCHEMA["properties"][k] for k in ("date", "meal", "items", "notes", "replaces")},
+    "properties": {k: SCHEMA["properties"][k] for k in ("date", "meal", "items", "notes", "replaces", "dish_name")},
     "required": ["date", "meal", "items"],
 }
 LIBRARY_ACTION = {
@@ -161,7 +162,7 @@ Think like a sensible human nutrition assistant: use everything he said and show
 - kind="drop": he rejects or abandons the current draft/meal without a replacement ("не надо", "не записывай", "забудь").
   The program drops the draft, preserving chat history; nothing is written. reply = a short Russian confirmation; meal=null.
 - kind="meal": meal = the FULL proposed meal for this whole dialog (all items, with every correction applied; unchanged
-  draft items copied exactly: query, grams, nutrition; an item with source='web' is returned as source='estimate', the
+  draft items copied exactly: query, grams, nutrition; an item with source='web' or 'table' is returned as source='estimate', the
   server restores its verified facts). reply may be empty. You never write to the diary and never claim that something
   was written; the program decides about confirmation and writing.
 - kind="chat": a question, an answer, a remark, 'photos will follow', or too little information. reply = a short Russian
@@ -233,6 +234,20 @@ when fiber was estimated. Catalog/barcode/library routes still omit model nutrit
 SYSTEM += FIBER_RULES
 THREAD_SYSTEM += FIBER_RULES
 
+RECIPE_RULES = """
+When the user lists ingredients or a recipe, return each ingredient as a separate item with its own
+consumed grams and nutrition basis; never look up the finished dish instead of its supplied ingredients.
+Keep the user's own dish name in dish_name for the card title (e.g. 'глазированный сырок'), not an
+ingredient list. Preserve dish_name in draft corrections and re-proposals; omit it if no dish name was given.
+Numbers the user states for an item, per 100 g or per portion, including approximate wording like
+'~280 ккал', are source=user and must never be replaced by a web lookup or model values. Preserve
+every supplied number and its stated basis. If required nutrients are missing, ask for those only;
+never relabel the item as estimate to fill or replace user facts. Ingredients without supplied nutrition
+remain source=estimate independently of ingredients with source=user.
+"""
+SYSTEM += RECIPE_RULES
+THREAD_SYSTEM += RECIPE_RULES
+
 DATE_RULES = """
 Date rules. date is YYYY-MM-DD. The message gives the local date, its weekday and the previous days: resolve against them.
 Nothing said about the day: the local date. 'вчера' = one day before, 'позавчера' = two days before ('вчера' stays one
@@ -286,12 +301,12 @@ def needs_confirmation(plan):
 
 def reuse_web_facts(plan, draft):
     """Unchanged items of a corrected draft keep their web-verified facts instead of a new search."""
-    known = {normalize_reply(row.get("query", "")): row for row in draft.get("items", [])
-             if row.get("source") == "web" and row.get("nutrition")}
+    known = {normalize_lookup(row.get("query", "")): row for row in draft.get("items", [])
+             if row.get("source") in {"web", "table"} and row.get("nutrition")}
     for item in plan["items"]:
-        old = known.get(normalize_reply(item.get("query", "")))
+        old = known.get(normalize_lookup(item.get("query", "")))
         if old and item.get("source") == "estimate" and not item.get("barcode"):
-            item["source"], item["nutrition"] = "web", json.loads(json.dumps(old["nutrition"]))
+            item["source"], item["nutrition"] = old["source"], json.loads(json.dumps(old["nutrition"]))
             item["fiber_estimated"] = old.get("fiber_estimated", False)
             if old.get("source_url"):
                 item["source_url"] = old["source_url"]
@@ -378,7 +393,7 @@ def build_prompt(date, now, closed, turns, draft, new_turn, library=(), earlier=
     out.append("Открытый диалог про текущий приём" + (":" if turns else ": пока пусто"))
     out += [line(turn) for turn in turns]
     if draft:
-        shown = {key: draft[key] for key in ("date", "meal", "items", "notes", "replaces") if key in draft}
+        shown = {key: draft[key] for key in ("date", "meal", "items", "notes", "replaces", "dish_name") if key in draft}
         out.append("Текущий черновик (показан пользователю, в дневник НЕ записан):\n" + json.dumps(shown, ensure_ascii=False))
     else:
         out.append("Текущий черновик: нет.")
@@ -718,7 +733,8 @@ nutrition or quantities; the executor reads them from the selected card.'''
 
     def web_search(self, payload, schema, system):
         return parse_meal(json.dumps(payload, ensure_ascii=False), dt.date.today().isoformat(), self.cli, self.cwd,
-                          schema=schema, system=system, tools="WebSearch,WebFetch", timeout=170, effort="medium", purpose="web_search")
+                          schema=schema, system=system, tools="WebSearch,WebFetch", timeout=65 if system == RETRY_SYSTEM else 170,
+                          effort="medium", purpose="web_search")
 
     def job_state(self, key):
         job = self.jobs.get(key) or {}
@@ -933,13 +949,16 @@ nutrition or quantities; the executor reads them from the selected card.'''
                     item.update(json.loads(json.dumps(old)))
                     unchanged.append(item)
         with self.busy:
-            enrich({**plan, "items": [item for item in plan["items"] if item not in unchanged]}, self.dialog_text(thread), self.web_search)
+            enrich({**plan, "items": [item for item in plan["items"] if item not in unchanged]}, self.dialog_text(thread), self.web_search, self.library)
         rich = "rich_table" in (payload.get("capabilities") or [])
         if rich:
             plan["table"] = table_rows(plan)
             plan["notes"] = ("Клетчатка итого: " + fiber_total(plan) + " г\n\n" + plan["notes"]).strip()
         else:
             plan["notes"] = (table(plan) + "\n\n" + plan["notes"]).strip()
+        notice = estimate_notice(plan)
+        if notice:
+            plan["notes"] = (plan["notes"] + "\n" + notice).strip()
         if replacement:
             old, closed_at, _ = replacement
             stamp = dt.datetime.fromtimestamp(closed_at).strftime("%H:%M")
@@ -994,7 +1013,9 @@ nutrition or quantities; the executor reads them from the selected card.'''
         """The meal goes to the executor: the thread closes; its job state is resolved lazily later."""
         plan["_execution_id"] = key
         self.save_reusable(plan)
+        execution_plan = named_recipe_plan(plan)
         self.threads.close(thread, "prepared", job=key, meal=meal_summary(plan))
+        plan = execution_plan
         if payload.get("target") == "phone":
             return {"status": "prepared", "target": "phone", "plan": plan}
         started = time.monotonic()

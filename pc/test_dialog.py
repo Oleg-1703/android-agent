@@ -48,7 +48,7 @@ class Enrich(unittest.TestCase):
 
         def search(payload, schema, system):
             calls.append(payload["product"])
-            if payload["product"] == "Сникерс":
+            if payload["product"] == "сникерс":
                 return SNICKERS
             raise RuntimeError("down")
         meal = plan(item("Сникерс", "26", "estimate", ("100", "1", "1", "1", "1")), item("Блюдо", "100", "estimate", ("100", "1", "1", "1", "1")),
@@ -56,7 +56,7 @@ class Enrich(unittest.TestCase):
         enrich(meal, "обед сникерс 26 г", search)
         sources = [row["source"] for row in meal["items"]]
         self.assertEqual(sources, ["web", "estimate", "label"])
-        self.assertEqual(sorted(calls), ["Блюдо", "Сникерс"])
+        self.assertEqual(sorted(calls), ["блюдо", "блюдо", "сникерс"])
         self.assertEqual(meal["items"][0]["source_url"], SNICKERS["source_url"])
         self.assertEqual(meal["items"][0]["nutrition"]["fat"], "24")
 
@@ -616,7 +616,7 @@ class ServerFlow(unittest.TestCase):
         self.answers.append(meal_answer(grams_item("Сникерс", "26", "estimate", "estimate", ("100", "1", "1", "1", "1")),
                                         grams_item("Картошка", "200", "estimate", "estimate", ("100", "80", "2", "0.1", "17"))))
         self.send("обед")
-        self.assertEqual(self.searches, ["Сникерс", "Картошка"])
+        self.assertCountEqual(self.searches, ["сникерс", "картошка"])
         self.searches.clear()
         self.answers.append(meal_answer(grams_item("сникерс ", "26", "estimate", "estimate", ("100", "1", "1", "1", "1")),
                                         grams_item("Картошка", "300", "user", "stated", ("100", "80", "2", "0.1", "17"))))

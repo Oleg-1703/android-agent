@@ -97,6 +97,7 @@ class Fiber(unittest.TestCase):
     def test_installed_rich_table_gets_fiber_in_visible_message_and_plan_notes(self):
         server = object.__new__(brain.BrainServer)
         server.resolve_library = Mock(return_value=None)
+        server.library = Mock()
         server.threads = Mock()
         server.busy = threading.Lock()
         server.dialog_text = Mock(return_value='')

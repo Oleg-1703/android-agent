@@ -8,8 +8,8 @@ android {
         minSdk = 30
         targetSdk = 35
         testInstrumentationRunner = "com.oleg.androidagent.DeviceSmoke"
-        versionCode = 42
-        versionName = "0.9.30"
+        versionCode = 43
+        versionName = "0.9.31"
     }
 }
 

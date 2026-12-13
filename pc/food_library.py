@@ -6,7 +6,7 @@ finds. An entry becomes its own custom diary card (separate from the merged meal
 from __future__ import annotations
 
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from decimal import Decimal, InvalidOperation
 import json
 from pathlib import Path
@@ -15,12 +15,19 @@ import sqlite3
 import threading
 
 MAX_ENTRIES = 200
+LOOKUP_DAYS = 90
 FIELDS = ("basis_grams", "calories", "protein", "fat", "carbs")
 
 
 def normalize(text):
     """Lowercase, letters and digits only, single spaces: '✅ Записать!' -> 'записать'."""
     return " ".join("".join(c if c.isalnum() else " " for c in str(text).lower()).split())
+
+
+def normalize_lookup(text):
+    """Remove parenthesized quantities without losing preparation, brand or fat percentage."""
+    text = re.sub(r"\(\s*\d+(?:[.,]\d+)?\s*(?:шт\.?|штук[аи]?|г|гр\.?|кг|мл|g|kg|ml|pcs?)\s*\)", " ", str(text), flags=re.I)
+    return " ".join(text.casefold().split())
 
 
 def _number(value, low, high):
@@ -85,6 +92,37 @@ class FoodLibrary:
         self.lock = threading.RLock()
         with self.connection() as db:
             db.execute("CREATE TABLE IF NOT EXISTS foods (key TEXT PRIMARY KEY, entry TEXT NOT NULL, updated TEXT NOT NULL)")
+            db.execute("CREATE TABLE IF NOT EXISTS lookups (key TEXT PRIMARY KEY, entry TEXT NOT NULL, updated TEXT NOT NULL)")
+
+    def lookup(self, name):
+        """Read fresh lookup facts, independently of explicitly saved reusable foods."""
+        key = normalize_lookup(name)
+        today = datetime.now(timezone.utc).date()
+        with self.lock, self.connection() as db:
+            db.execute("DELETE FROM lookups WHERE updated <= ? OR updated > ?",
+                       ((today - timedelta(days=LOOKUP_DAYS)).isoformat(), today.isoformat()))
+            row = db.execute("SELECT entry FROM lookups WHERE key=?", (key,)).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def cache_lookup(self, name, facts):
+        """Cache only validated source facts, scaled to 100 g, never carried model fiber."""
+        from nutrition import exact_facts
+        clean = exact_facts({"found": True, "exact_match": facts.get("source") == "web",
+                             "food_type": "generic" if facts.get("source") == "table" else "branded",
+                             "source_type": facts.get("source"), "source_url": facts.get("source_url"),
+                             **facts["nutrition"]})
+        if clean is None:
+            raise ValueError("invalid_lookup")
+        n = clean["nutrition"]
+        factor = Decimal(100) / Decimal(n["basis_grams"])
+        clean["nutrition"] = {k: format(Decimal(v) * factor, "f") for k, v in n.items() if k != "basis_grams"}
+        clean["nutrition"]["basis_grams"] = "100"
+        key = normalize_lookup(name)
+        today = datetime.now(timezone.utc).date().isoformat()
+        with self.lock, self.connection() as db:
+            db.execute("INSERT OR REPLACE INTO lookups VALUES (?,?,?)",
+                       (key, json.dumps({**clean, "name": key, "date": today}, ensure_ascii=False), today))
+            db.execute("DELETE FROM lookups WHERE key IN (SELECT key FROM lookups ORDER BY updated DESC, rowid DESC LIMIT -1 OFFSET ?)", (MAX_ENTRIES,))
 
     @contextmanager
     def connection(self):

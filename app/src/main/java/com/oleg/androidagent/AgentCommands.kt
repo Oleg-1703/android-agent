@@ -35,10 +35,8 @@ class AgentCommands(
         }
     }
     fun hasPendingPhone() = config.optBoolean("pc_consent") && PcBrain(config, client, store).hasPendingPhone()
-    private fun progress(telegram: TelegramApi): (String) -> Unit = { status: String ->
-        try { telegram.progress(config.getLong("chat_id"), status) }
-        catch (_: java.io.IOException) { /* A lost progress message must not interrupt a diary write. */ }
-    }.also { ui?.searchProgress = it }
+    private fun progress(telegram: TelegramApi): (String) -> Unit =
+        telegram.progressMessage(config.getLong("chat_id")).also { ui?.searchProgress = it }
     private fun executeMeal(screen: FatUi, telegram: TelegramApi, plan: JSONObject): JSONObject {
         val resolver = screen.candidateResolver
         if (plan.optBoolean("_resume")) screen.candidateResolver = null
