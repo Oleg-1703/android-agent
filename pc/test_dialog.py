@@ -428,6 +428,77 @@ class ServerFlow(unittest.TestCase):
             db.execute("INSERT OR REPLACE INTO jobs VALUES (?,?,?,?)", (key, key, result["status"], json.dumps(result, ensure_ascii=False)))
         return result
 
+    def test_captain_reply_uses_same_context_images_and_postprocessing_without_busy_lock(self):
+        self.server.config = {"captain_chat": True}
+        requests = []
+
+        def ask(cwd, request):
+            self.assertFalse(self.server.busy.locked())
+            self.assertEqual(cwd, self.server.cwd)
+            self.assertIn("что на фото", request["prompt"])
+            self.assertEqual(request["schema"], brain.build_schema(False))
+            self.assertEqual(request["system"], brain.build_system(False))
+            self.assertEqual(len(request["image_paths"]), 1)
+            path = Path(request["image_paths"][0])
+            self.assertTrue(path.is_absolute())
+            self.assertEqual(path.read_bytes(), base64.b64decode(PNG))
+            requests.append(request)
+            return {"kind": "chat", "reply": "Вижу фото", "meal": None}
+
+        with patch.object(brain.captain_chat, "ask", side_effect=ask), patch.object(brain, "tele") as tele:
+            result = self.send("что на фото", images=[image()])
+        self.assertEqual(result["message"], "Вижу фото")
+        self.assertEqual(self.calls, [])
+        self.assertFalse(Path(requests[0]["image_paths"][0]).exists())
+        tele.assert_any_call("chat_route", flags={"route": "captain"})
+        self.assertEqual(self.server.threads.turns(self.server.threads.open_thread())[-1]["text"], "Вижу фото")
+
+    def test_captain_timeout_falls_back_with_same_prompt_and_notice(self):
+        self.server.config = {"captain_chat": True}
+        requests = []
+
+        def ask(cwd, request):
+            self.assertFalse(self.server.busy.locked())
+            requests.append(request)
+            return None
+
+        def model(*args, **kwargs):
+            self.assertTrue(self.server.busy.locked())
+            self.assertEqual(args[0], requests[0]["prompt"])
+            self.assertEqual(kwargs["schema"], requests[0]["schema"])
+            self.assertEqual(kwargs["system"], requests[0]["system"])
+            return {"kind": "chat", "reply": "Жду фото", "meal": None}
+
+        with patch.object(brain.captain_chat, "ask", side_effect=ask), \
+                patch.object(brain, "parse_meal", side_effect=model), patch.object(brain, "tele") as tele:
+            result = self.send("сейчас пришлю фото")
+        self.assertEqual(result["message"], "Капитан занят, отвечаю запасным путём.\nЖду фото")
+        tele.assert_any_call("chat_route", flags={"route": "fallback"})
+        self.assertFalse(self.server.busy.locked())
+
+    def test_empty_fallback_reply_has_no_captain_notice(self):
+        self.server.config = {"captain_chat": True}
+        self.answers.append({"kind": "chat", "reply": "", "meal": None})
+        with patch.object(brain.captain_chat, "ask", return_value=None):
+            result = self.send("?")
+        self.assertNotIn("Капитан занят", result["message"])
+
+    def test_captain_is_disabled_by_default_and_legacy_reply_is_unchanged(self):
+        self.answers.append({"kind": "chat", "reply": "Жду фото", "meal": None})
+        with patch.object(brain.captain_chat, "ask") as ask:
+            result = self.send("сейчас пришлю фото")
+        ask.assert_not_called()
+        self.assertEqual(result["message"], "Жду фото")
+
+    def test_captain_meal_uses_existing_draft_flow(self):
+        self.server.config = {"captain_chat": True}
+        answer = self.estimates()
+        with patch.object(brain.captain_chat, "ask", return_value=answer):
+            result = self.send("обед")
+        self.assertTrue(result["confirm"])
+        self.assertIsNotNone(self.server.threads.draft(self.server.threads.open_thread()))
+        self.assertEqual(self.calls, [])
+
     def test_model_drop_keeps_label_and_cancel_turns_in_the_next_request(self):
         self.answers.append(self.estimates())
         self.send("творог неверно рассчитан", images=[image()])

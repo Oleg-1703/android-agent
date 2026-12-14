@@ -29,6 +29,7 @@ from commands import Commands, local_request, MAX_SCREEN_BYTES
 import agent_look
 import agent_evidence
 import developer_inbox
+import captain_chat
 
 SCHEMA = {
     "type": "object", "additionalProperties": False,
@@ -608,6 +609,49 @@ def run_in_wsl(command, payload, timeout, cwd):
                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
+def validate_model_output(value) -> dict:
+    if not isinstance(value, dict) or len(json.dumps(value)) > 12000:
+        raise RuntimeError("invalid_model_output")
+    return value
+
+
+def schema_errors(value, schema: dict, path="$") -> list[str]:
+    """Validate the small JSON-schema subset used by the chat, without dependencies."""
+    if "anyOf" in schema:
+        branches = [schema_errors(value, branch, path) for branch in schema["anyOf"]]
+        return [] if any(not errors for errors in branches) else [f"{path}: no anyOf branch matches"] + min(branches, key=len)
+    types = {"object": isinstance(value, dict), "array": isinstance(value, list),
+             "string": isinstance(value, str), "boolean": isinstance(value, bool),
+             "null": value is None, "integer": type(value) is int,
+             "number": type(value) in (int, float)}
+    if "type" in schema and not types.get(schema["type"], False):
+        return [f"{path}: expected {schema['type']}"]
+    errors = []
+    if "enum" in schema and value not in schema["enum"]:
+        errors.append(f"{path}: not in enum")
+    if isinstance(value, dict):
+        properties = schema.get("properties", {})
+        for key in schema.get("required", []):
+            if key not in value:
+                errors.append(f"{path}.{key}: required")
+        for key, child in value.items():
+            if key in properties:
+                errors.extend(schema_errors(child, properties[key], f"{path}.{key}"))
+            elif schema.get("additionalProperties") is False:
+                errors.append(f"{path}.{key}: unexpected property")
+    if isinstance(value, list):
+        if len(value) > schema.get("maxItems", float("inf")) or len(value) < schema.get("minItems", 0):
+            errors.append(f"{path}: invalid item count")
+        for index, child in enumerate(value):
+            errors.extend(schema_errors(child, schema.get("items", {}), f"{path}[{index}]"))
+    if isinstance(value, str):
+        if not schema.get("minLength", 0) <= len(value) <= schema.get("maxLength", float("inf")):
+            errors.append(f"{path}: invalid string length")
+        if "pattern" in schema and re.search(schema["pattern"], value) is None:
+            errors.append(f"{path}: pattern mismatch")
+    return errors
+
+
 def _parse_meal(text: str, date: str, cli: str, cwd: Path, image: dict | None = None, timeout: float = 75,
                schema: dict | None = None, system: str = SYSTEM, images: list | None = None, text_limit: int = 4000,
                tools: str = "", effort: str = "low", raw: bool = False) -> dict:
@@ -655,9 +699,7 @@ def _parse_meal(text: str, date: str, cli: str, cwd: Path, image: dict | None = 
     if output.get("is_error"):
         raise RuntimeError("subscription_unavailable")
     meal = output.get("structured_output")
-    if not isinstance(meal, dict) or len(json.dumps(meal)) > 12000:
-        raise RuntimeError("invalid_model_output")
-    return meal
+    return validate_model_output(meal)
 
 
 def attachment(value: dict, kind: str) -> bytes:
@@ -832,21 +874,40 @@ nutrition or quantities; the executor reads them from the selected card.'''
             tele("correction")  # a new message while a draft waits for confirmation
         prompt, images = build_prompt(date, now, closed, threads.turns(thread), draft, new_turn,
                                       self.library.all(), earlier=threads.earlier_turns(now))
-        with self.busy:
+        answer = None
+        captain_enabled = bool(getattr(self, "config", {}).get("captain_chat", False))
+        if captain_enabled:
             try:
-                answer = parse_meal(prompt, date, self.cli, self.cwd, schema=build_schema(catalog, bool(developer_wake)),
-                                    system=build_system(catalog, bool(developer_wake)),
-                                    images=images, raw=True, text_limit=400000, timeout=170,
-                                    tools="WebSearch,WebFetch", effort="medium")
-            except SubscriptionLimit as error:
-                raise Failure("Достигнут лимит подписки Claude. Ничего не записано. Платный API не подключался." + (" Сброс в " + error.reset if error.reset else ""), "quota") from None
-            except subprocess.TimeoutExpired:
-                raise Failure("не успел найти точные данные. Отправь сообщение ещё раз или пришли этикетку", "timeout") from None
-            except (RuntimeError, OSError) as error:
-                raise Failure("ИИ по подписке сейчас недоступен. Ничего не записано; платный API не подключался.", model_error_class(error)) from None
+                with tempfile.TemporaryDirectory(dir=self.cwd, prefix="chat-images-") as folder:
+                    paths = []
+                    for index, image in enumerate(images):
+                        path = Path(folder) / f"{index}.{'png' if image['media_type'] == 'image/png' else 'jpg'}"
+                        path.write_bytes(attachment(image, "image"))
+                        paths.append(str(path.resolve()))
+                    answer = captain_chat.ask(self.cwd, {"prompt": prompt, "schema": build_schema(catalog, bool(developer_wake)),
+                                                        "system": build_system(catalog, bool(developer_wake)), "image_paths": paths})
+            except (OSError, ValueError):
+                answer = None
+        fallback = answer is None
+        tele("chat_route", flags={"route": "fallback" if fallback else "captain"})
+        if fallback:
+            with self.busy:
+                try:
+                    answer = parse_meal(prompt, date, self.cli, self.cwd, schema=build_schema(catalog, bool(developer_wake)),
+                                        system=build_system(catalog, bool(developer_wake)),
+                                        images=images, raw=True, text_limit=400000, timeout=170,
+                                        tools="WebSearch,WebFetch", effort="medium")
+                except SubscriptionLimit as error:
+                    raise Failure("Достигнут лимит подписки Claude. Ничего не записано. Платный API не подключался." + (" Сброс в " + error.reset if error.reset else ""), "quota") from None
+                except subprocess.TimeoutExpired:
+                    raise Failure("не успел найти точные данные. Отправь сообщение ещё раз или пришли этикетку", "timeout") from None
+                except (RuntimeError, OSError) as error:
+                    raise Failure("ИИ по подписке сейчас недоступен. Ничего не записано; платный API не подключался.", model_error_class(error)) from None
         # The turn is stored only once the model answered, so a failed request never pollutes the dialog.
         threads.add_turn(thread, "user", typed, transcript, new_images, now=now)
         reply = str(answer.get("reply") or "").strip()[:1500]
+        if captain_enabled and fallback and reply:
+            reply = "Капитан занят, отвечаю запасным путём.\n" + reply
         meal_reply = reply
         acks = self.apply_library(answer.get("library"))
         if developer_wake and answer.get("developer") is True and (typed or transcript or new_images):
