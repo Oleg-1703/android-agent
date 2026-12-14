@@ -164,7 +164,8 @@ class RecipeAndDraft(unittest.TestCase):
         plan["items"].append({**copy.deepcopy(plan["items"][0]), "query": "Шоколад", "grams": "20"})
         original = copy.deepcopy(plan["items"])
         flow.answers.append({"kind": "meal", "reply": "", "meal": plan})
-        result = flow.send("глазированный сырок из творога и шоколада")
+        self.assertTrue(flow.send("глазированный сырок из творога и шоколада")["confirm"])
+        result = flow.send("ок")
         self.assertEqual(result["status"], "prepared")
         execution = result["plan"]
         self.assertEqual(execution["items"][0]["query"], "глазированный сырок")
@@ -198,7 +199,7 @@ class RecipeAndDraft(unittest.TestCase):
         brain.reuse_web_facts(corrected, old)
         self.assertEqual(corrected["items"][0]["source"], "user")
 
-    def test_lookup_cache_reused_after_dropping_a_draft(self):
+    def test_propose_does_not_lookup_again_after_dropping_a_draft(self):
         flow = self.flow()
         flow.server.web_search = Mock(return_value=facts())
         for name in ("Яйца (3 шт)", "  ЯЙЦА (2 шт) "):
@@ -207,9 +208,9 @@ class RecipeAndDraft(unittest.TestCase):
             flow.answers.append({"kind": "meal", "reply": "", "meal": plan})
             result = flow.send(name)
             self.assertTrue(result["confirm"])
-            self.assertNotIn("не нашёл точные данные", result["message"])
+            self.assertIn("не нашёл точные данные", result["message"])
             flow.server.threads.cancel()
-        flow.server.web_search.assert_called_once()
+        flow.server.web_search.assert_not_called()
 
     def test_recipe_safety_separate_single_resume_and_estimated_components(self):
         plan = meal()

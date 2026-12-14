@@ -55,13 +55,21 @@
     }
    },
    "expect": {
-    "outcome": "prepared",
-    "plan_separate": [
-     true
-    ],
+    "outcome": "draft",
     "plan_kcal": {
      "Бешбармак": 567
     }
+   }
+  },
+  {
+   "at": 1440.1,
+   "text": "✅ Записать",
+   "expect": {
+    "outcome": "prepared",
+    "model_called": false,
+    "plan_separate": [
+     true
+    ]
    }
   }
  ]

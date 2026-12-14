@@ -76,7 +76,7 @@ def exact_facts(found):
     if values["protein"] + values["fat"] + values["carbs"] > basis * Decimal("1.02") or kcal > basis * 9:
         return None
     expected = 4 * values["protein"] + 4 * values["carbs"] + 9 * values["fat"]
-    if abs(kcal - expected) > expected * Decimal("0.25") + 15:
+    if kcal < expected * Decimal("0.75") - 15 or kcal > expected * Decimal("1.6") + 30:  # alcohol/polyols add kcal the macros do not show
         return None
     nutrition = {key: str(found[key]) for key in ("basis_grams", *FIELDS)}
     if "fiber" in found:

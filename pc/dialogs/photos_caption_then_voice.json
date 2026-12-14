@@ -100,7 +100,7 @@
     }
    },
    "expect": {
-    "outcome": "prepared",
+    "outcome": "draft",
     "model_images": 2,
     "prompt_contains": [
      "Текущий черновик (показан",
@@ -110,6 +110,14 @@
      "курица",
      "картошка"
     ]
+   }
+  },
+  {
+   "at": 1.1,
+   "text": "✅ Записать",
+   "expect": {
+    "outcome": "prepared",
+    "model_called": false
    }
   }
  ]

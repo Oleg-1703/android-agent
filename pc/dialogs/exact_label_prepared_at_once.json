@@ -1,6 +1,6 @@
 {
  "name": "exact_label_prepared_at_once",
- "about": "exact label plus stated grams: prepared without confirmation",
+ "about": "pasted exact text macros for one item: prepared without confirmation",
  "images": {},
  "turns": [
   {
@@ -15,7 +15,7 @@
       {
        "query": "Котлеты",
        "grams": "335",
-       "source": "label",
+       "source": "user",
        "grams_source": "stated",
        "nutrition": {
         "basis_grams": "100",

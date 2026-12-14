@@ -498,7 +498,8 @@ class ServerFlow(unittest.TestCase):
                 answer = meal_answer(grams_item("Другая еда", "100", "user", "stated"))
                 answer["meal"]["replaces"] = True
                 self.answers.append(answer)
-                result = self.send("исправь запись")
+                self.assertTrue(self.send("исправь запись")["confirm"])
+                result = self.send("ок")
                 self.assertEqual(result["status"], "prepared")
                 self.assertFalse(result["plan"]["replaces"])
                 self.assertNotIn("replace", result["plan"])
@@ -508,7 +509,7 @@ class ServerFlow(unittest.TestCase):
         unrelated = meal_answer(grams_item("Другая еда", "100", "user", "stated"))
         unrelated["meal"]["replaces"] = True
         self.answers.append(unrelated)
-        self.assertEqual(self.send("исправь запись")["status"], "prepared")
+        self.assertTrue(self.send("исправь запись")["confirm"])
         with self.server.threads.connection() as db:
             db.execute("DELETE FROM threads")
         old = self.recorded()
@@ -617,12 +618,12 @@ class ServerFlow(unittest.TestCase):
         self.answers.append(self.estimates())
         self.send("обед")
         self.answers.append(meal_answer(grams_item("Пицца", "100", "label", "stated")))
-        self.assertEqual(self.send("ок", images=[image()])["status"], "prepared")
+        self.assertTrue(self.send("ок", images=[image()])["confirm"])
         self.assertEqual(len(self.calls), 2)
 
     def test_ok_without_a_draft_goes_to_the_model(self):
         self.answers.append(meal_answer(grams_item("Яблоко", "100", "user", "stated")))
-        self.assertEqual(self.send("ок")["status"], "prepared")
+        self.assertTrue(self.send("ок")["confirm"])
 
     def test_chat_keeps_the_draft_and_empty_reply_gets_a_fallback(self):
         self.answers.append(self.estimates())
@@ -645,18 +646,80 @@ class ServerFlow(unittest.TestCase):
             self.send("поправка")
         self.assertEqual(len(self.server.threads.turns(self.server.threads.open_thread())), 2)
 
-    def test_unchanged_web_item_is_not_searched_again(self):
-        self.answers.append(meal_answer(grams_item("Сникерс", "26", "estimate", "estimate", ("100", "1", "1", "1", "1")),
-                                        grams_item("Картошка", "200", "estimate", "estimate", ("100", "80", "2", "0.1", "17"))))
-        self.send("обед")
-        self.assertCountEqual(self.searches, ["сникерс", "картошка"])
-        self.searches.clear()
-        self.answers.append(meal_answer(grams_item("сникерс ", "26", "estimate", "estimate", ("100", "1", "1", "1", "1")),
-                                        grams_item("Картошка", "300", "user", "stated", ("100", "80", "2", "0.1", "17"))))
-        second = self.send("картошки больше, 300")
+    def test_model_final_items_are_not_enriched_or_overwritten_on_correction(self):
+        for calories in ("488", "500"):
+            answer = meal_answer(grams_item("Хохланд Чизбургер", "26", "web", "stated",
+                                           ("100", calories, "9", "24", "60")))
+            answer["meal"]["notes"] = "Хохланд Чизбургер: example.org"
+            self.answers.append(answer)
+            result = self.send("Хохланд Чизбургер 26 г")
+            self.assertTrue(result["confirm"])
+            draft = self.server.threads.draft(self.server.threads.open_thread())
+            self.assertEqual(draft["items"][0]["nutrition"]["calories"], calories)
+            self.assertIn("example.org", result["message"])
+            self.assertNotIn("не нашёл точные данные", result["message"])
+            self.assertIn(f"{round(26 * int(calories) / 100)} ккал", result["message"])
         self.assertEqual(self.searches, [])
-        self.assertEqual(second["status"], "failed")
-        self.assertIn("[сайт]", second["message"])
+        self.assertEqual(len(self.calls), 2)
+        for call in self.calls:
+            self.assertEqual((call["tools"], call["timeout"], call["effort"]),
+                             ("WebSearch,WebFetch", 170, "medium"))
+
+    def test_timeout_preserves_draft_and_does_not_prepare_an_estimate(self):
+        self.answers.append(self.estimates())
+        self.send("обед")
+        thread = self.server.threads.open_thread()
+        before = self.server.threads.draft(thread)
+        with patch.object(brain, "parse_meal", side_effect=brain.subprocess.TimeoutExpired("claude", 170)):
+            with self.assertRaisesRegex(brain.Failure, "не успел найти точные данные. Отправь сообщение ещё раз или пришли этикетку") as caught:
+                self.send("поправь")
+        self.assertEqual(caught.exception.cls, "timeout")
+        self.assertEqual(self.server.threads.draft(thread), before)
+        self.assertEqual(self.searches, [])
+
+    def test_exact_small_pasted_meal_is_prepared_but_missing_numbers_wait(self):
+        for text, direct in (("Еда 150 г на 100 г 200 ккал Б 10 Ж 10 У 10", True),
+                             ("Еда 150 г 200 ккал", False)):
+            with self.subTest(text=text):
+                self.server.threads.cancel()
+                self.answers.append(meal_answer(grams_item("Еда", "150", "user", "stated")))
+                result = self.send(text)
+                self.assertEqual(result["status"] == "prepared", direct)
+                if not direct:
+                    self.assertTrue(result["confirm"])
+
+    def test_three_exact_text_items_still_need_confirmation(self):
+        self.answers.append(meal_answer(*(grams_item(name, "150", "user", "stated")
+                                          for name in ("Первое", "Второе", "Третье"))))
+        result = self.send("150 г 200 ккал Б 10 Ж 10 У 10; " * 3)
+        self.assertTrue(result["confirm"])
+        self.assertEqual(self.send("ок")["status"], "prepared")
+        self.assertEqual(len(self.calls), 1)
+
+    def test_web_numbers_are_checked_without_replacing_them(self):
+        for source in ("web", "table", "estimate"):
+            with self.subTest(source=source):
+                self.answers.append(meal_answer(grams_item("Продукт", "100", source, "stated",
+                                                          ("100", "1000", "10", "10", "10"))))
+                with self.assertRaisesRegex(ValueError, "арифметически"):
+                    self.send("продукт 100 г")
+                self.assertIsNone(self.server.threads.draft(self.server.threads.open_thread()))
+        self.assertEqual(self.searches, [])
+
+    def test_web_source_without_a_named_site_is_shown_as_estimate(self):
+        self.answers.append(meal_answer(grams_item("Продукт", "100", "web", "stated", ("100", "200", "10", "10", "10"))))
+        self.send("продукт 100 г")
+        draft = self.server.threads.draft(self.server.threads.open_thread())
+        self.assertEqual(draft["items"][0]["source"], "estimate")
+
+    def test_typed_portion_totals_and_reply_are_preserved(self):
+        self.answers.append(meal_answer(grams_item("Моё блюдо", "200", "user", "stated",
+                                                  ("200", "300", "20", "10", "30")), reply="Ответ на вопрос."))
+        result = self.send("Моё блюдо 200 г, всего 300 ккал Б 20 Ж 10 У 30. Что скажешь?")
+        self.assertEqual(result["status"], "prepared")
+        self.assertEqual(result["plan"]["items"][0]["nutrition"]["basis_grams"], "200")
+        self.assertIn("Ответ на вопрос.", result["plan"]["notes"])
+        self.assertIn("300 ккал", result["plan"]["notes"])
 
     def dated(self, date, *items):
         answer = meal_answer(*(items or [grams_item("Снек", "40", "label", "stated")]))
@@ -765,23 +828,28 @@ class ServerFlow(unittest.TestCase):
 
     def test_prompt_carries_closed_meals_and_the_draft(self):
         self.answers.append(meal_answer(grams_item("Суп", "300", "label", "stated")))
-        self.assertEqual(self.send("суп 300 г")["status"], "prepared")
+        self.assertTrue(self.send("суп 300 г")["confirm"])
+        self.assertEqual(self.send("ок")["status"], "prepared")
         self.answers.append(self.estimates())
         self.send("обед")
         self.assertIn("УЖЕ записаны", self.calls[1]["prompt"])
         self.assertIn("Суп 300 г", self.calls[1]["prompt"])
 
-    def test_needs_confirmation_rules(self):
-        exact = [grams_item("A", "1", "label", "stated"), grams_item("B", "1", "web", "stated"),
-                 {"query": "C", "source": "existing", "count": "1"}, grams_item("D", "1", "user", "stated")]
-        self.assertFalse(brain.needs_confirmation(plan(*exact)))
-        for bad in (grams_item("E", "1", "estimate", "stated"), grams_item("E", "1", "label", "estimate"), item("G", "1", "user")):
-            self.assertTrue(brain.needs_confirmation(plan(*exact, bad)))
-        self.assertFalse(brain.needs_confirmation(plan({"query": "F", "source": "saved", "grams_source": "estimate"})))
+    def test_exact_text_numbers_require_all_weights_and_macros_and_at_most_two_items(self):
+        exact = grams_item("Еда", "150.5", "user", "stated", ("100", "200", "10", "10", "10"))
+        text = "Еда 150,5 г: на 100 г 200 ккал Б 10 Ж 10 У 10"
+        self.assertTrue(brain.has_exact_text_numbers(plan(exact), text))
+        self.assertTrue(brain.has_exact_text_numbers(plan(exact, exact), text + "\n" + text))
+        self.assertFalse(brain.has_exact_text_numbers(plan(exact, exact, exact), (text + "\n") * 3))
+        self.assertFalse(brain.has_exact_text_numbers(plan(exact, exact), text))
+        self.assertFalse(brain.has_exact_text_numbers(plan(exact), text.replace("У 10", "")))
+        self.assertFalse(brain.has_exact_text_numbers(plan(exact), "по прошлой таблице"))
+        for source in ("web", "table", "label", "estimate", "library", "existing", "saved"):
+            self.assertFalse(brain.has_exact_text_numbers(plan({**exact, "source": source}), text))
 
     def test_catalog_flag_selects_schema_and_prompt(self):
         enum = lambda schema: schema["properties"]["meal"]["anyOf"][0]["properties"]["items"]["items"]["properties"]["source"]["enum"]
-        self.assertEqual(enum(brain.build_schema(False)), ["user", "label", "estimate", "barcode", "library"])
+        self.assertEqual(enum(brain.build_schema(False)), ["user", "label", "estimate", "barcode", "library", "web", "table"])
         self.assertIn("existing", enum(brain.build_schema(True)))
         self.assertIn("Never use source=existing", brain.build_system(False))
         self.assertIn("source=saved", brain.build_system(True))
@@ -800,7 +868,7 @@ class ServerFlow(unittest.TestCase):
         self.assertNotIn("plan", result)
         self.server.config = {"phone_catalog": True}
         self.answers.append(answer)
-        self.assertEqual(self.send("бешбармак 2")["status"], "prepared")
+        self.assertTrue(self.send("бешбармак 2")["confirm"])
 
     ROLL = {"action": "save", "name": "Ролл цезарь", "aliases": ["цезарь ролл"],
             "nutrition": {"basis_grams": "100", "calories": "220", "protein": "9", "fat": "10", "carbs": "23"}, "default_grams": "180"}
@@ -837,10 +905,11 @@ class ServerFlow(unittest.TestCase):
         self.assertEqual(item["nutrition"]["calories"], "220")
         self.assertIn("из библиотеки", result["message"])
 
-    def test_library_item_with_stated_grams_is_prepared_and_prompt_lists_the_library(self):
+    def test_library_item_with_stated_grams_waits_for_confirmation_and_prompt_lists_the_library(self):
         self.server.library.save(self.ROLL)
         self.answers.append(meal_answer({"query": "Ролл цезарь", "grams": "200", "grams_source": "stated", "source": "library"}))
-        result = self.send("ролл цезарь 200 г")
+        self.assertTrue(self.send("ролл цезарь 200 г")["confirm"])
+        result = self.send("ок")
         self.assertEqual(result["status"], "prepared")
         self.assertTrue(result["plan"]["items"][0]["separate"])
         self.assertIn("Ролл цезарь (цезарь ролл) | на 100 г: 220 ккал", self.calls[0]["prompt"])
@@ -875,12 +944,6 @@ class ServerFlow(unittest.TestCase):
         self.send("нечто")
         self.assertIn("не сохранено", self.send("ок")["plan"]["notes"])
         self.assertEqual(self.server.library.all(), [])
-
-    def test_library_source_counts_as_exact_in_needs_confirmation(self):
-        exact = {"query": "Aa", "grams": "1", "source": "library", "grams_source": "stated"}
-        self.assertFalse(brain.needs_confirmation(plan(exact)))
-        self.assertTrue(brain.needs_confirmation(plan(exact, grams_item("E", "1", "estimate", "stated"))))
-        self.assertTrue(brain.needs_confirmation(plan({**exact, "grams_source": "estimate"})))
 
     def test_validate_plan_accepts_separate_and_rejects_unknown_source(self):
         from meal_jobs import validate_plan

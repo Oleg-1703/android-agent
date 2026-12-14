@@ -1,6 +1,6 @@
 {
  "name": "library_save_then_reuse",
- "about": "'запомни' saves a store product; the next turn reuses it by an alias: prepared at once, own separate card",
+ "about": "'запомни' saves a store product; the next turn reuses it by an alias: draft then confirmation, own separate card",
  "images": {},
  "turns": [
   {
@@ -62,11 +62,19 @@
     }
    },
    "expect": {
-    "outcome": "prepared",
+    "outcome": "draft",
     "model_called": true,
     "prompt_contains": [
      "Ролл цезарь"
-    ],
+    ]
+   }
+  },
+  {
+   "at": 5.1,
+   "text": "✅ Записать",
+   "expect": {
+    "outcome": "prepared",
+    "model_called": false,
     "plan_separate": [
      true
     ]

@@ -30,7 +30,15 @@
     }
    },
    "expect": {
-    "outcome": "prepared"
+    "outcome": "draft"
+   }
+  },
+  {
+   "at": 0.1,
+   "text": "✅ Записать",
+   "expect": {
+    "outcome": "prepared",
+    "model_called": false
    }
   },
   {
@@ -61,8 +69,16 @@
     }
    },
    "expect": {
-    "outcome": "prepared",
+    "outcome": "draft",
     "duplicate": false
+   }
+  },
+  {
+   "at": 240.1,
+   "text": "✅ Записать",
+   "expect": {
+    "outcome": "prepared",
+    "model_called": false
    }
   }
  ]
