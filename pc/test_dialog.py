@@ -383,6 +383,16 @@ class Prompt(unittest.TestCase):
         self.assertIsNone(brain.duplicate_of(plan(item("А", "1", "label"), item("Б", "1", "label"), item("В", "1", "label")), [row], 1100))
 
 
+class DuplicateWarning(unittest.TestCase):
+    def test_unconfirmed_attempt_asks_to_write_again_without_a_diary_check(self):
+        meal = {"items": [{"query": "Вареники"}]}
+        for state in ("uncertain", "failed"):
+            with self.subTest(state=state), patch.object(brain, "_hm", return_value="19:42"):
+                row = {"state": state, "closed": 1000, "written_names": []}
+                self.assertEqual(brain.duplicate_warning(meal, row),
+                                 "Предыдущая попытка в 19:42 не подтверждена. Записать ещё раз?\n\n")
+
+
 class ServerFlow(unittest.TestCase):
     DATE = "2026-11-20"
 
@@ -514,7 +524,7 @@ class ServerFlow(unittest.TestCase):
         return meal_answer(grams_item("Курица", "150", "estimate", "estimate", ("100", "165", "31", "3.6", "0")),
                            grams_item("Картошка", "200", "estimate", "estimate", ("100", "80", "2", "0.1", "17")))
 
-    def test_uncertain_duplicate_requires_diary_check_and_draft(self):
+    def test_uncertain_duplicate_asks_to_write_again_and_keeps_draft(self):
         for rich, confirmed in ((False, False), (True, False), (False, True), (True, True)):
             with self.subTest(rich=rich, confirmed=confirmed):
                 self.server.threads.cancel()
@@ -534,8 +544,31 @@ class ServerFlow(unittest.TestCase):
                     self.assertIn("Записать ещё раз?", result["message"])
                 else:
                     self.assertIn("не подтверждена", result["message"])
-                    self.assertIn("только если этих позиций там нет", result["message"])
+                    self.assertIn("Записать ещё раз?", result["message"])
+                    self.assertNotIn("Проверь дневник", result["message"])
+                    self.assertNotIn("только если этих позиций там нет", result["message"])
                     self.assertNotIn("Похоже на уже записанный", result["message"])
+
+    def test_meal_with_question_delivers_answer_above_draft_table(self):
+        answer = "По этикетке 12 г белка на 100 г; подтвердить фактическое содержание по составу нельзя."
+        for rich in (False, True):
+            with self.subTest(rich=rich):
+                self.server.threads.cancel()
+                self.answers.append(meal_answer(
+                    grams_item("Вареники", "400", "estimate", "estimate", ("100", "200", "12", "4", "29")),
+                    reply="  " + answer + "  "))
+                result = self.send("Вареники на ужин всю пачку. Посмотри состав и выскажи мнение, там реально столько белка?",
+                                   capabilities=["rich_table"] if rich else [])
+                self.assertTrue(result["confirm"])
+                self.assertTrue(result["message"].startswith(answer + "\n\n"))
+                thread = self.server.threads.open_thread()
+                shown = self.server.threads.turns(thread)[-1]["text"]
+                self.assertEqual(shown.count(answer), 1)
+                self.assertLess(shown.index(answer), shown.index("1. Вареники - 400 г"))
+                if rich:
+                    self.assertIn("table", result)
+                else:
+                    self.assertLess(result["message"].index(answer), result["message"].index("✅ Записать"))
 
     def test_estimate_is_a_draft_with_table_and_the_thread_keeps_it(self):
         self.answers.append(self.estimates())

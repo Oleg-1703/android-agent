@@ -143,7 +143,8 @@ THREAD_SCHEMA = {
     "type": "object", "additionalProperties": False,
     "properties": {
         "kind": {"type": "string", "enum": ["chat", "meal", "drop"]},
-        "reply": {"type": "string", "maxLength": 1500},
+        "reply": {"type": "string", "maxLength": 1500,
+                  "description": "Brief Russian answer to any question in the message, including when kind=meal."},
         "meal": {"anyOf": [MEAL_PLAN, {"type": "null"}]},
         "library": {"type": "array", "maxItems": 5, "items": LIBRARY_ACTION},
     }, "required": ["kind", "reply", "meal"],
@@ -153,7 +154,7 @@ THREAD_SYSTEM = """You are the meal assistant of one person in a Telegram chat. 
 in the last 24 hours and the whole open dialog about the CURRENT meal (his messages, voice transcripts, photos, your earlier
 replies, the current draft), then his new message.
 WHAT THIS ASSISTANT CAN DO (never say otherwise): log a meal for today or a past day (up to 7 days back); correct a meal that is already recorded: return the WHOLE corrected meal with replaces=true and the program writes the new card and removes the old one (never tell him a recorded meal cannot be changed, never offer to write it again as a new draft); keep a library of foods; count fiber; pass requests to the developer. Everything he said or sent earlier in this chat (photos, label macros, texts) is a source of facts: when he says he already sent it, find it in the earlier chat and the numbered images, apply it, and never ask him to resend.
-THE LATEST MESSAGE RULES. Earlier chat and closed meals are HISTORY: those requests were already handled (written, cancelled or dropped). Never do them again and never bring an old request back as a draft or as a topic ("a cookie from yesterday") unless the latest message asks for exactly that. Answer what the latest message asks, nothing else. A question ("я просил это записывать?", "что записано?") gets a plain answer with kind="chat" and no draft. If the latest message makes no sense against the history, ask one short clarifying question instead of guessing. A table or numbers he pastes (a bot-style table with grams and kcal, label macros) is EXACT INPUT: use those numbers as they are, never recalculate them from the web.
+THE LATEST MESSAGE RULES. Earlier chat and closed meals are HISTORY: those requests were already handled (written, cancelled or dropped). Never do them again and never bring an old request back as a draft or as a topic ("a cookie from yesterday") unless the latest message asks for exactly that. Answer what the latest message asks, nothing else. A question without a meal-logging request ("я просил это записывать?", "что записано?") gets a plain answer with kind="chat" and no draft. If the latest message makes no sense against the history, ask one short clarifying question instead of guessing. A table or numbers he pastes (a bot-style table with grams and kcal, label macros) is EXACT INPUT: use those numbers as they are, never recalculate them from the web.
 SEVERAL MEALS IN ONE MESSAGE (for example breakfast today and a snack yesterday): the draft holds the first meal; in reply say plainly that the other one follows next and which; never drop it silently and never merge different days or meals into one card.
 Keep every message short: the table already carries the numbers, so do not repeat items, fiber per item, sources or links in reply or notes (one or two short lines at most).
 NEVER tell him to check the diary or the phone himself. If a meal is 'uncertain', say the phone could not confirm the entry, that it most likely is written, and that you will not write it twice unless he says so. Treat his message as a free instruction to a capable assistant, like a chat with Claude Code.
@@ -163,7 +164,10 @@ Think like a sensible human nutrition assistant: use everything he said and show
   The program drops the draft, preserving chat history; nothing is written. reply = a short Russian confirmation; meal=null.
 - kind="meal": meal = the FULL proposed meal for this whole dialog (all items, with every correction applied; unchanged
   draft items copied exactly: query, grams, nutrition; an item with source='web' or 'table' is returned as source='estimate', the
-  server restores its verified facts). reply may be empty. You never write to the diary and never claim that something
+  server restores its verified facts). If the message also asks anything (an opinion, a check, a comparison, "реально ли"),
+  answer briefly and concretely in reply using the product data available in the dialog. State what cannot be verified
+  from those data; never invent facts or leave a question unanswered. reply may be empty only if there is no question.
+  You never write to the diary and never claim that something
   was written; the program decides about confirmation and writing.
 - kind="chat": a question, an answer, a remark, 'photos will follow', or too little information. reply = a short Russian
   answer; meal=null. The dialog and the draft stay open. Ask only when no food can be identified; otherwise estimate a
@@ -172,8 +176,8 @@ Think like a sensible human nutrition assistant: use everything he said and show
   logged/closed must not be added again unless he clearly asks for a new portion. Non-food requests: a short refusal.
 - The closed-meal list also holds meals that did not reach the diary: 'failed' (nothing saved) and 'uncertain' (Save may or
   may not have happened). If he says to continue, retry or repeat ('продолжи', 'повтори') and the latest closed meal is failed
-  or uncertain, say so plainly and offer to re-propose it as a draft (for uncertain ask once to confirm that it is not in
-  the diary); never answer that the dialog is empty while a recent closed meal exists.
+  or uncertain, say so plainly and offer to re-propose it as a draft, asking once whether to write again;
+  never ask him to check the diary, and never answer that the dialog is empty while a recent closed meal exists.
 Facts he sent earlier in this chat (a label photo, macros) stay valid for later messages; when he says the data was
 already sent, look for it in the earlier chat and the numbered images before asking him again. Never ask him to resend
 something that is in the context.
@@ -428,8 +432,7 @@ def duplicate_warning(plan, row):
     confirmed = {normalize_reply(name) for name in row.get("written_names", [])}
     has_written = any(normalize_reply(it.get("query", "")) in confirmed for it in plan.get("items", []))
     if row["state"] in {"uncertain", "failed"} and not has_written:
-        return (f"Предыдущая попытка в {_hm(row['closed'])} не подтверждена. Проверь дневник FatSecret "
-                "и подтверди запись, только если этих позиций там нет.\n\n")
+        return f"Предыдущая попытка в {_hm(row['closed'])} не подтверждена. Записать ещё раз?\n\n"
     return (f"Похоже на уже записанный {MEAL_NAMES.get(row['meal'], 'приём пищи')} в {_hm(row['closed'])}. "
             "Записать ещё раз?\n\n")
 
@@ -817,6 +820,7 @@ nutrition or quantities; the executor reads them from the selected card.'''
         # The turn is stored only once the model answered, so a failed request never pollutes the dialog.
         threads.add_turn(thread, "user", typed, transcript, new_images, now=now)
         reply = str(answer.get("reply") or "").strip()[:1500]
+        meal_reply = reply
         acks = self.apply_library(answer.get("library"))
         if developer_wake and answer.get("developer") is True and (typed or transcript or new_images):
             status = developer_inbox.forward(self.cwd, typed, transcript, new_images, developer_wake)
@@ -839,7 +843,7 @@ nutrition or quantities; the executor reads them from the selected card.'''
                 if answer.get("kind") == "meal":
                     reply = "\n".join(acks)  # a "meal" without a meal is inconsistent: never relay its text (it may claim a write)
                 return self.say(thread, reply or "Не понял, что ты съел. Опиши еду или пришли фото.")
-            return self.propose(thread, key, meal, draft, closed, payload, now, catalog)
+            return self.propose(thread, key, meal, draft, closed, payload, now, catalog, meal_reply)
         except ValueError as error:
             threads.add_turn(thread, "bot", str(error)[:700])
             raise
@@ -914,7 +918,7 @@ nutrition or quantities; the executor reads them from the selected card.'''
             return value, old["closed"], old["items"]
         return None
 
-    def propose(self, thread, key, meal, draft, closed, payload, now, catalog):
+    def propose(self, thread, key, meal, draft, closed, payload, now, catalog, reply=""):
         plan = {**meal, "question": "", "notes": str(meal.get("notes") or "")}
         plan.pop("replace", None)
         replacement = self.replacement(plan, now) if plan.get("replaces") is True else None
@@ -959,17 +963,19 @@ nutrition or quantities; the executor reads them from the selected card.'''
         notice = estimate_notice(plan)
         if notice:
             plan["notes"] = (plan["notes"] + "\n" + notice).strip()
+        head = reply + "\n\n" if reply else ""
         if replacement:
             old, closed_at, _ = replacement
             stamp = dt.datetime.fromtimestamp(closed_at).strftime("%H:%M")
-            head = (f"Исправленный приём заменит запись {stamp} ({old['name']} {old['grams']} г, {old['kcal']} ккал). "
+            head += (f"Исправленный приём заменит запись {stamp} ({old['name']} {old['grams']} г, {old['kcal']} ккал). "
                     "Новую запишу после твоего ✅; старая пока останется. Удали её в FatSecret "
                     "или попроси меня, когда научусь.\n\n")
             return self.show_draft(thread, key, plan, payload, past, head)
         duplicate = duplicate_of(plan, closed, now)
         if not past and not needs_confirmation(plan) and not duplicate:
+            plan["notes"] = head + plan["notes"]
             return self.prepare(thread, key, plan, payload)
-        return self.show_draft(thread, key, plan, payload, past, duplicate_warning(plan, duplicate))
+        return self.show_draft(thread, key, plan, payload, past, head + duplicate_warning(plan, duplicate))
 
     def show_draft(self, thread, key, plan, payload, past, head):
         """The meal waits for his OK; a past-day draft says its date first."""
