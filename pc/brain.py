@@ -1021,7 +1021,7 @@ nutrition or quantities; the executor reads them from the selected card.'''
             return self.say(thread, question)
         validate_plan(plan)
         for item in plan["items"]:
-            if item.get("source") in {"web", "table"} and not re.search(r"[a-z0-9-]+\.[a-z]{2,}", plan["notes"], re.I):
+            if item.get("source") == "web" and not re.search(r"[a-z0-9-]+\.[a-z]{2,}", plan["notes"], re.I):
                 item["source"] = "estimate"  # a found-on-the-web claim without a named site is not shown as verified
             if item.get("source") not in {"web", "table", "estimate"}:
                 continue
@@ -1088,12 +1088,12 @@ nutrition or quantities; the executor reads them from the selected card.'''
         return {"status": "failed", "reply": True, "confirm": True, "message": message}
 
     def save_reusable(self, plan):
-        """Items marked reusable go into the library only when the meal is handed to the executor; estimates are never saved."""
+        """Items marked reusable go into the library only when the meal is handed to the executor; estimates and table values are never saved."""
         skipped = []
         for item in plan["items"]:
             if not item.pop("reusable", False):
                 continue
-            if item.get("source") == "estimate" or not item.get("nutrition"):
+            if item.get("source") in {"estimate", "table"} or not item.get("nutrition"):
                 skipped.append(item["query"])
                 continue
             try:

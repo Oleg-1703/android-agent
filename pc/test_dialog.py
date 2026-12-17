@@ -783,6 +783,20 @@ class ServerFlow(unittest.TestCase):
         draft = self.server.threads.draft(self.server.threads.open_thread())
         self.assertEqual(draft["items"][0]["source"], "estimate")
 
+    def test_table_source_needs_no_site_and_adds_no_estimate_note(self):
+        self.answers.append(meal_answer(grams_item("Мука", "45", "table", "stated", ("100", "334", "10", "1", "70"))))
+        result = self.send("мука 45 г")
+        draft = self.server.threads.draft(self.server.threads.open_thread())
+        self.assertEqual(draft["items"][0]["source"], "table")
+        self.assertNotIn("не нашёл точные данные", result["message"])
+
+    def test_reusable_table_item_is_not_saved(self):
+        self.answers.append(meal_answer({**grams_item("Мука", "45", "table", "stated", ("100", "334", "10", "1", "70")),
+                                         "reusable": True}))
+        self.send("мука 45 г")
+        self.assertEqual(self.send("ок")["status"], "prepared")
+        self.assertIsNone(self.server.library.find("Мука"))
+
     def test_typed_portion_totals_and_reply_are_preserved(self):
         self.answers.append(meal_answer(grams_item("Моё блюдо", "200", "user", "stated",
                                                   ("200", "300", "20", "10", "30")), reply="Ответ на вопрос."))
